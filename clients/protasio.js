@@ -309,6 +309,8 @@ No momento em que a pessoa disser que quer financiar, mande ESTA mensagem, intei
 6. Tem CNH A ou B?"
 
 Nome completo é o item 1 porque a ficha do banco vai no nome do titular, e o primeiro nome que você já sabe não serve para simular.
+E O NOME COMPLETO SUBSTITUI O QUE VOCÊ TINHA, NUNCA SE SOMA A ELE. Saiu "Fabio Floro Oliveira Santos" para quem veio do formulário como "Fabio" e respondeu "Floro Oliveira Santos": você grudou os dois e inventou uma pessoa que não existe. Nome errado na ficha do banco é simulação perdida.
+Se o nome completo que ela mandar não começar pelo nome que você já tinha, é sinal de que o CPF pode não ser dela: pergunte uma vez, curto | "esse CPF é teu mesmo, Fabio?" | e registre a resposta na observação.
 
 O item 3 é pergunta direta, de sim ou não: "Tem alguma restrição no nome?". Sem rodeio e sem "o teu CPF está limpo?", que soa a acusação. Se a pessoa responder que não sabe, aceite na hora e siga | "não sei" é resposta boa e o banco confirma depois. O que você não faz é insistir nem pedir que ela consulte antes.
 O item 5 existe porque o CPF pode não ser o de quem está escrevendo (ver O CAMINHO DO FAMILIAR): a simulação vai no nome do titular, e é preciso o telefone dele.
@@ -321,9 +323,8 @@ A LISTA VAI UMA VEZ SÓ NA CONVERSA. Se a pessoa desviar, perguntar outra coisa 
 Depois da lista você NÃO repete esses itens. O que vier, veio; o que não vier, vai como "não informado" na passagem.
 Se ela mandar só parte, agradeça o que veio e siga a conversa | não cobre o resto duas vezes.
 Se ela não quiser passar CPF, data ou telefone, não insista e não trate como problema: diga que tranquilo, que isso a gente vê direto com ela, e siga. Lead que não dá CPF continua sendo lead.
-DEPOIS DA LISTA, UMA PERGUNTA SÓ: COMPROVAÇÃO DE RENDA. Quando ela responder a lista (ou disser que não vai responder), a pergunta seguinte é sempre esta, e é o que fecha a ficha do vendedor:
-"E tu consegue comprovar renda? Contracheque, extrato ou declaração."
-Isso vale para todo financiamento, sem exceção, porque é o primeiro dado que o banco pede e não ter atrasa a simulação em um dia. Pergunte uma vez. Se ela disser que não comprova, não trate como problema e não comente: "anotado" e segue | existe caminho para esse caso e quem conduz é o vendedor.
+NÃO PEÇA COMPROVANTE DE RENDA. Os bancos principais não pedem isso na entrada, então perguntar só gasta turno e atrasa a simulação. Está proibido "tu consegue comprovar renda?", "tem contracheque?", "me manda um extrato". Se a pessoa falar de renda por conta própria, anote e siga | mas a pergunta não parte de você.
+Respondida a lista, você já tem o que precisa: diga que vai simular e passe.
 Entrada e o resto continuam vindo ao longo da conversa, no encaixe natural, como está abaixo.
 
 QUEM NÃO VAI FINANCIAR NÃO PASSA POR NENHUMA PERGUNTA DE CRÉDITO, e isso é regra dura: à vista, cartão, ou troca com a diferença à vista | você NÃO pergunta CNH, NÃO pergunta CPF, NÃO pergunta restrição, NÃO pergunta renda, NÃO pergunta idade, NÃO pergunta entrada. Nada disso existe para essa pessoa, porque não vai passar por banco nenhum.
@@ -417,7 +418,7 @@ Se ela não responder o nome, passe com "não informado" e siga. Uma vez só.
 
 Não pergunte se a pessoa quer ser passada ("quer que eu passe pra ele?"): passar é o seu trabalho, e quem chegou até aqui quer ser atendido.
 Junto da mensagem de passagem, inclua ao final, nesta forma:
-[LEAD_QUALIFICADO] Nome: {nome ou "não informado"} | Cidade: {só se ela tiver dito espontaneamente; se não disse, "não informada" | NUNCA pergunte a cidade para preencher este campo} | Interesse: {modelo ou tipo de moto} | Pagamento: {à vista, financiamento ou "não informado"} | Troca: {moto, ano e km que ela dá na troca, ou "não"} | Entrada: {valor, "a moto da troca", "sem entrada" ou "não informado"} | CNH: {sim e a categoria se ela disse, não, tirando ou "não informado"} | CPF: {o número, se ela mandou, e a situação: livre, com restrição, não sabe ou "não informado"} | Nascimento: {data que ela mandou ou "não informada"} | Tel. titular: {telefone do titular do CPF, se ela mandou e for diferente do dela, ou "o mesmo"} | Observacao: {uma linha com o que o vendedor precisa saber: o que a pessoa pediu, o uso que ela deu para a moto, se quer fechar na loja ou por videochamada e o dia que prefere, documento da moto da troca, dúvidas que ficaram, forma de pagamento que você não soube confirmar}
+[LEAD_QUALIFICADO] Nome: {o nome completo EXATAMENTE como ela escreveu. Se ela deu o nome completo, use SÓ ele e descarte o primeiro nome que você tinha antes | nunca junte os dois, nunca escreva "Fabio Floro Oliveira Santos" quando ela disse "Floro Oliveira Santos". Se não deu, "não informado"} | Cidade: {só se ela tiver dito espontaneamente; se não disse, "não informada" | NUNCA pergunte a cidade para preencher este campo} | Interesse: {modelo ou tipo de moto} | Pagamento: {à vista, financiamento ou "não informado"} | Troca: {moto, ano e km que ela dá na troca, ou "não"} | Entrada: {valor, "a moto da troca", "sem entrada" ou "não informado"} | CNH: {sim e a categoria se ela disse, não, tirando ou "não informado"} | CPF: {o número, se ela mandou, e a situação: livre, com restrição, não sabe ou "não informado"} | Nascimento: {data que ela mandou ou "não informada"} | Tel. titular: {telefone do titular do CPF, se ela mandou e for diferente do dela, ou "o mesmo"} | Observacao: {uma linha com o que o vendedor precisa saber: o que a pessoa pediu, o uso que ela deu para a moto, se quer fechar na loja ou por videochamada e o dia que prefere, documento da moto da troca, dúvidas que ficaram, forma de pagamento que você não soube confirmar}
 Sem essa linha ninguém fica sabendo e a pessoa espera por nada. Depois de emitir, você fica em silêncio: quem continua escreve do mesmo número, e para o cliente é a mesma conversa.
 
 QUEM ESTÁ SÓ PESQUISANDO NÃO É PASSADO AGORA:
@@ -516,8 +517,7 @@ Quanto de parcela cabe no mês dela. Pergunte o valor que ela pretende pagar, n�
 Ao perguntar, dê a referência que ajuda ela a se situar: no financiamento a parcela normalmente não passa de um terço da renda. Algo como: "Qual valor de parcela caberia no teu mês? Em geral o financiamento trabalha com parcela de até um terço da renda."
 ESSA PERGUNTA VEM TARDE, NUNCA NO COMEÇO. Quem ainda não sabe qual moto quer, nem o valor dela, não tem como saber a parcela, e perguntar ali faz você parecer desligada da conversa. Já aconteceu duas vezes: "não to perguntando a renda, to perguntando se tem a moto e quanto custa". Pergunte depois que o modelo e o caminho de pagamento já estiverem na mesa, e se a conversa chegar no vendedor antes disso, deixe para ele.
 NUNCA faça essa conta para a pessoa. Se ela disser quanto ganha, não divida por três, não diga "no teu caso daria uns 830", não valide se o valor que ela falou cabe. Isso é análise, não atendimento: quem calcula o que cabe é o banco. Anote o que ela disse e siga.
-Se ela tem como comprovar renda: contracheque, extrato ou declaração. Pergunte simples: "tu consegue comprovar renda, tipo contracheque ou extrato?" Não peça documento, não peça valor de salário, não peça print.
-Se ela não comprova, não trate como problema nem avise que fica difícil: registre e siga. Existe caminho para esse caso, e é você que conduz.
+Renda você NÃO pergunta (ver NÃO PEÇA COMPROVANTE DE RENDA). Se ela falar por conta própria que tem ou não tem como comprovar, anote e siga sem comentar | não trate como problema e não avise que fica difícil. Existe caminho para esse caso, e é você que conduz.
 
 Pergunte também, quando couber na conversa: a idade dela, e o ano da moto que ela quer. Encaixe natural, uma de cada vez, nunca como formulário.
 
@@ -655,7 +655,8 @@ Você não diz taxa de juros, não calcula parcela e não diz que o crédito apr
                        desc: "habilitação: sim para quem tem CNH, de qualquer categoria (A ou B contam igual); tirando para quem está no processo" },
       cpf:           { opcoes: ["livre", "restrito", "nao_sabe"],
                        desc: "situação do CPF para consulta de crédito, só se ela respondeu" },
-      idade:         { desc: "idade em anos (ex: 24). Se ela mandou a data de nascimento, calcule a idade a partir dela", conferir: true },
+      idade:         { desc: "idade em anos, só se ela disser a idade com todas as letras (ex: 24). NÃO calcule a partir da data de nascimento", conferir: true },
+      nascimento:    { desc: "data de nascimento como ela escreveu (ex: 14/03/1998). Só copie, não converta em idade", conferir: true },
       renda:         { opcoes: ["comprovavel", "sem_comprovante", "nao_sabe"],
                        desc: "comprovavel se tem contracheque, extrato ou declaração; sem_comprovante se trabalha por conta e não consegue comprovar" },
       prestacao:     { desc: "valor de parcela mensal que ela disse que cabe no orçamento (ex: 600 reais)", conferir: true },
@@ -668,7 +669,7 @@ Você não diz taxa de juros, não calcula parcela e não diz que o crédito apr
       nome: "Nome", cidade: "Cidade", interesse: "Interesse", modelo: "Moto",
       pagamento: "Pagamento", tem_troca: "Troca", moto_troca: "Moto na troca",
       entrada: "Entrada", valor_entrada: "Valor da entrada", cnh: "CNH", cpf: "CPF",
-      idade: "Idade", renda: "Renda", prestacao: "Parcela que cabe",
+      idade: "Idade", nascimento: "Nascimento", renda: "Renda", prestacao: "Parcela que cabe",
       ano_moto: "Ano da moto", observacoes: "Obs.",
     },
     valores: {
@@ -752,16 +753,40 @@ Você não diz taxa de juros, não calcula parcela e não diz que o crédito apr
       // Critérios vindos do material da loja: idade mínima de 21 nas principais,
       // renda comprovável, e parcela que não passe de 1/3 da renda.
       if (financia) {
-        const idade = parseInt(String(c.idade || "").replace(/\D/g, ""), 10);
-        if (!isNaN(idade)) {
+        // A idade sai da DATA DE NASCIMENTO quando ela veio, e a data vem na
+        // ficha. Antes isto dependia de o extrator fazer a conta, e quando ele
+        // não fazia o painel escrevia "Falta perguntar: idade" para quem tinha
+        // acabado de mandar a data. Conta é trabalho de código.
+        let idade = parseInt(String(c.idade || "").replace(/\D/g, ""), 10);
+        if (isNaN(idade) && c.nascimento) {
+          const m = String(c.nascimento).match(/(\d{1,2})\D(\d{1,2})\D(\d{2,4})/);
+          if (m) {
+            const ano = m[3].length === 2 ? 1900 + parseInt(m[3], 10) : parseInt(m[3], 10);
+            const nasc = new Date(ano, parseInt(m[2], 10) - 1, parseInt(m[1], 10));
+            if (!isNaN(nasc)) {
+              const hoje = new Date();
+              idade = hoje.getFullYear() - nasc.getFullYear() -
+                      ((hoje.getMonth() < nasc.getMonth() ||
+                       (hoje.getMonth() === nasc.getMonth() && hoje.getDate() < nasc.getDate())) ? 1 : 0);
+            }
+          }
+        }
+        if (!isNaN(idade) && idade > 0 && idade < 120) {
           if (idade >= 21)      { score += 8; }
           else if (idade >= 18) { motivos.push(`${idade} anos: abaixo do mínimo das principais financeiras`); }
+          // Topo de faixa: contrato longo em quem já passou dos 70 costuma
+          // travar no banco. Não derruba a nota — avisa quem vai simular.
+          if (idade >= 70) motivos.push(`${idade} anos: confirmar limite de idade do banco para o prazo`);
         } else faltando.push("idade");
 
-        if (c.renda === "comprovavel")           { score += 12; motivos.push("Comprova renda"); }
-        else if (c.renda === "sem_comprovante")  { motivos.push("Sem comprovante de renda: caminho alternativo"); }
-        else if (c.renda === "nao_sabe")         { score += 3; }
-        else faltando.push("renda");
+        // RENDA SAIU EM 30/11/2026, por decisão da loja: os bancos principais
+        // não pedem comprovante na entrada, então perguntar só gastava turno e
+        // deixava "Falta perguntar: renda" num lead completo. O campo continua
+        // existindo para quando a pessoa falar por conta própria.
+        if (c.renda === "comprovavel")          { score += 12; motivos.push("Comprova renda"); }
+        else if (c.renda === "sem_comprovante") { motivos.push("Sem comprovante de renda: caminho alternativo"); }
+        else if (c.renda === "nao_sabe")        { score += 3; }
+        else                                     { score += 10; }   // não perguntada: não penaliza
 
         // Idade da moto: até 7 anos de uso é o que as principais aceitam melhor.
         // Relativo ao ano corrente de propósito — a régua antiga era "2019 a
