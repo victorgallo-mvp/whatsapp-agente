@@ -1312,6 +1312,48 @@ function ehRespostaAutomatica(texto) {
   return AUTO_REPLY_PATTERNS.some(p => lower.includes(p));
 }
 
+// Nome que o modelo escreveu na linha de passagem, validado antes de virar
+// dado. A linha e texto livre, e numa conversa sem nome ele preenche o campo
+// com o que estiver por perto: saiu "Nome: 11:00 (apelido informado)" — um
+// horario — e saiu "Fabio Floro Oliveira Santos", o nome do formulario colado
+// no nome que a pessoa deu. Nome errado vai para a simulacao do banco, entao
+// isso e dado, e dado a gente valida.
+//
+// Duas checagens, as duas baratas:
+//   1. nome nao tem digito, nem cara de hora ou data;
+//   2. o nome precisa ter sido ESCRITO PELO CLIENTE em algum momento. O que o
+//      modelo montou sozinho nao passa.
+function nomePlausivel(valor) {
+  const v = String(valor || "").trim();
+  if (v.length < 2 || v.length > 60) return false;
+  if (/\d/.test(v)) return false;
+  if (/^(sim|n[ãa]o|ok|oi|ol[áa]|bom dia|boa tarde|boa noite|cliente|apelido)$/i.test(v)) return false;
+  return /\p{L}{2,}/u.test(v);
+}
+
+async function nomeValidado(valor, phone) {
+  const v = String(valor || "").trim();
+  if (!nomePlausivel(v)) {
+    if (v) console.log(`[NOME] Descartado por formato: "${v}" (${phone})`);
+    return null;
+  }
+  try {
+    const achou = async texto => (await db.query(
+      `SELECT 1 FROM mensagens WHERE user_id = $1 AND role = 'user' AND content ILIKE $2 LIMIT 1`,
+      [phone, "%" + texto + "%"]
+    )).rowCount > 0;
+    if (await achou(v)) return v;
+    // Pode ser nome composto montado pelo modelo. So aceita se ao menos o
+    // primeiro nome tiver saido da boca do cliente.
+    if (await achou(v.split(/\s+/)[0])) return v;
+    console.log(`[NOME] Descartado, o cliente nunca escreveu: "${v}" (${phone})`);
+    return null;
+  } catch (err) {
+    console.error("[NOME] Falha ao validar:", err.message);
+    return v;   // na duvida, nao perde o dado
+  }
+}
+
 // Anúncio de origem (click-to-WhatsApp). O Meta anexa o conteúdo do anúncio na
 // primeira mensagem, em contextInfo.externalAdReply: título, corpo e link do
 // post. É o que diz QUAL produto a pessoa estava vendo quando resolveu chamar.
@@ -2419,14 +2461,15 @@ async function verificarGatilhos(reply, userId) {
     };
     const foneWA = formatarTelefoneWA(userId);
 
-    await upsertLead(userId, { nome: campo("Nome") || null, stage: "qualificado" });
+    const nomeDaTag = await nomeValidado(campo("Nome"), userId);
+    await upsertLead(userId, { nome: nomeDaTag, stage: "qualificado" });
     // Entrou na fila humana agora. COALESCE pra não reiniciar o relógio se a
     // IA passar o mesmo lead duas vezes: o tempo de espera conta da primeira.
     await db.query(`UPDATE leads SET passado_em = COALESCE(passado_em, NOW()) WHERE phone = $1`, [userId]);
     await db.query(`UPDATE leads SET olivia_ativa = FALSE WHERE phone = $1`, [userId]);
 
     const q    = await atualizarQualificacao(userId, { forcar: true });
-    const nome = campo("Nome") || q?.campos?.nome || "Cliente";
+    const nome = nomeDaTag || q?.campos?.nome || "Cliente";
     const temp = { quente: "QUENTE", morno: "MORNO", frio: "FRIO", sem_dados: "SEM DADOS" }[q?.temperatura] || "SEM NOTA";
     const moto = q?.campos?.modelo || campo("Interesse");
 
