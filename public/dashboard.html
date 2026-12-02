@@ -829,8 +829,9 @@
     const relogio = esp
       ? `<span class="espera ${esp.estourou ? "estourou" : ""}">${escHtml(textoEspera(esp.min))}</span>` : "";
     const dono = lead.assumido_por
-      ? `<span class="dono ${lead.assumido_por === EU ? "eu" : ""}">${escHtml(lead.assumido_por)}</span>` : "";
-    const btnAssumir = (lead.passado_em && !lead.assumido_por)
+      ? `<span class="dono ${lead.assumido_por === EU ? "eu" : ""}">${escHtml(lead.assumido_por)}</span>`
+      : lead.assumido_em ? `<span class="dono">em atendimento</span>` : "";
+    const btnAssumir = (lead.passado_em && !lead.assumido_por && !lead.assumido_em)
       ? `<button class="btn-assumir" onclick="assumir('${escHtml(lead.phone)}', event)">Assumir</button>` : "";
     const btnDevolver = (lead.assumido_por && lead.assumido_por === EU)
       ? `<button class="btn-devolver" onclick="devolver('${escHtml(lead.phone)}', event)">Devolver</button>` : "";
@@ -1187,7 +1188,9 @@
   // temperatura dele. Lead quente que espera é lead quente perdido; o jeito de
   // isso não acontecer é a demora aparecer, não depender de alguém lembrar.
   function espera(lead) {
-    if (!lead.passado_em || lead.assumido_por) return null;
+    // assumido_em sem assumido_por = alguém respondeu pelo WhatsApp, sem clicar
+    // em Assumir. Também é atendimento, e quem está sendo atendido não espera.
+    if (!lead.passado_em || lead.assumido_por || lead.assumido_em) return null;
     const min = Math.floor((Date.now() - new Date(lead.passado_em)) / 60000);
     const teto = ESPERA ? (ESPERA[lead.temperatura || "sem_dados"] ?? ESPERA.sem_dados) : null;
     return { min, estourou: teto != null && min >= teto };

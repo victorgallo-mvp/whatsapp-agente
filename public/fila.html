@@ -306,7 +306,9 @@
   // temperatura. Lead quente que espera é lead quente perdido, e o que faz
   // isso não acontecer é a demora ficar visível — não alguém lembrar.
   function espera(l) {
-    if (!l.passado_em || l.assumido_por) return null;
+    // assumido_em sem assumido_por = respondido pelo WhatsApp, sem clicar em
+    // Assumir. Quem está sendo atendido não aparece esperando.
+    if (!l.passado_em || l.assumido_por || l.assumido_em) return null;
     const min = Math.floor((Date.now() - new Date(l.passado_em)) / 60000);
     const teto = ESPERA ? (ESPERA[tempDe(l)] ?? ESPERA.sem_dados) : null;
     return { min, estourou: teto != null && min >= teto };

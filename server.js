@@ -1552,6 +1552,17 @@ app.post("/webhook", async (req, res) => {
         // loja: o contato conhecido não virava lead sozinho, mas virava assim
         // que alguém respondia. Herda a marca para não entrar na fila.
         await upsertLead(body.phone, {}).catch(err => console.error("[WEBHOOK] upsertLead fromMe erro:", err.message));
+        // Alguém da loja respondeu: o lead está EM ATENDIMENTO HUMANO, e o
+        // painel precisa mostrar isso. A coluna "com o vendedor" só mudava
+        // quando clicavam em Assumir no painel | e ninguém clica, porque o
+        // atendimento acontece no WhatsApp. Resultado medido: a coluna ficou
+        // vazia e 48 leads com humano atendendo apareciam como se ninguém
+        // tivesse pegado. Quem respondeu a gente não sabe (é um número só),
+        // então marca o QUANDO e deixa o QUEM em branco.
+        await db.query(
+          `UPDATE leads SET assumido_em = COALESCE(assumido_em, NOW()) WHERE phone = $1`,
+          [body.phone]
+        ).catch(() => {});
         if (AGENT_CONFIG.ignorarContatosConhecidos) {
           await db.query(
             `UPDATE leads SET contato_conhecido = TRUE
@@ -3031,7 +3042,9 @@ app.get("/api/leads", async (req, res) => {
       for (const l of result.rows) {
         // Assumido vence tudo: a coluna precisa significar "tem gente
         // cuidando", e tag de passagem não garante que alguém pegou.
-        if (l.assumido_por && kb.colunaAssumido) { l.coluna = kb.colunaAssumido; continue; }
+        // Assumido por clique no painel OU por alguém ter respondido no
+        // WhatsApp: para quem olha a tela, as duas coisas significam o mesmo.
+        if ((l.assumido_por || l.assumido_em) && kb.colunaAssumido) { l.coluna = kb.colunaAssumido; continue; }
         const a = porFone[l.phone];
         if (!a) { l.coluna = "novo"; continue; }
         // Tag manda, e a coluna mais à direita vence: quem foi qualificado e
@@ -4020,6 +4033,7 @@ initDb().then(() => {
              FROM leads
             WHERE passado_em IS NOT NULL
               AND assumido_por IS NULL
+              AND assumido_em IS NULL
               AND escalado_em IS NULL
             ORDER BY passado_em ASC LIMIT 20`);
 
