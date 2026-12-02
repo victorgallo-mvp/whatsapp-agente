@@ -98,6 +98,7 @@ const CIDADES_FORA = [
   "Mostardas", "Ituporanga", "Otacílio Costa", "Correia Pinto",
 ];
 const blocoCidades =
+  `ATENÇÃO AO LER A LISTA ABAIXO: "Protásio Alves" é uma CIDADE do interior do RS, e não tem nada a ver com o nome da loja. A loja se chama PROTÁSIO MOTOS, nunca "Protásio Alves Motos" | você já escreveu isso para um cliente depois de ler esta lista.\n` +
   `CIDADES COM FRETE GRÁTIS (raio de 200 km da loja). Esta lista é FECHADA: se a cidade está escrita aqui, o frete é grátis e você confirma na hora, sem conferir com ninguém. Se NÃO está escrita aqui, ela está FORA, mesmo que pareça perto de alguma que está | você não calcula distância e não deduz por proximidade.\n` +
   `Cidades conhecidas que ficam FORA do raio, para você não errar: ${CIDADES_FORA.join(", ")}. Florianópolis, por exemplo, fica a 225 km: está fora.\n` +
   `Rio Grande do Sul: ${CIDADES_FRETE_RS.join(", ")}.\n` +

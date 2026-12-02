@@ -1477,6 +1477,27 @@ app.post("/webhook", async (req, res) => {
 
     if (body.isGroup) return;
 
+    // Telefone que é LID: tenta resolver pelo histórico antes de seguir. Sem
+    // isso o lead nasce com o LID como chave e toda resposta vai para o vazio.
+    if (ehLidNaoTelefone(body.phone)) {
+      const resolvido = await resolverLid(body.phone);
+      if (resolvido) {
+        console.log("[LID] Trocando chave do lead:", body.phone, "->", resolvido);
+        body.phone = resolvido;
+      } else {
+        // Não dá para responder quem a gente não sabe alcançar. Grava para a
+        // conversa não sumir e segue em silêncio | melhor calado que insistindo
+        // com alguém que nunca recebe, que foi o que aconteceu por dois dias.
+        if (!body.fromMe && body.text?.message) {
+          await upsertLead(body.phone, {}).catch(() => {});
+          await addToHistory(body.phone, "user", body.text.message).catch(() => {});
+          await db.query(`UPDATE leads SET olivia_ativa = FALSE WHERE phone = $1`, [body.phone]).catch(() => {});
+        }
+        console.warn("[LID] Sem telefone conhecido, IA silenciada para:", body.phone);
+        return;
+      }
+    }
+
     const foneBody        = (body.phone || "").replace(/\D/g, "");
     const foneResponsavel = (NOTIFICACOES.whatsapp_responsavel || "").replace(/\D/g, "");
     const semDDI          = n => n.startsWith("55") && n.length >= 12 ? n.slice(2) : n;
@@ -1736,7 +1757,65 @@ function destinoWpp(dest) {
   return d.endsWith("@g.us") ? d : sanitizePhone(d);
 }
 
+// LID NÃO É TELEFONE, E MANDAR PARA ELE É MANDAR PARA O VAZIO. O WhatsApp está
+// migrando para identificador interno de 14 a 15 dígitos (@lid); quando a
+// mensagem chega assim e sem `remoteJidAlt`, o lead nasce com o LID no lugar do
+// número, e daí toda resposta é enviada para um destino que não existe.
+//
+// Aconteceu em produção por dois dias: 24 respostas gravadas como enviadas,
+// ZERO registradas no WhatsApp, e a Dani insistindo a cada 100 minutos ("algo
+// me diz que a gente está com problema de comunicação") enquanto a pessoa de
+// verdade conversava com a vendedora pelo telefone real. Falhar em silêncio foi
+// o pior aspecto: nada no log, nada no painel.
+//
+// Telefone brasileiro com DDI tem 12 ou 13 dígitos. 14 ou mais é LID.
+// LID -> telefone, pelo histórico do próprio Evolution. O mesmo contato que
+// hoje chega sem `remoteJidAlt` quase sempre JÁ CHEGOU com ele antes: nas três
+// conversas afetadas, as mensagens antigas traziam o telefone e as recentes
+// não. Então o mapa existe, só não vem na mensagem — e uma consulta resolve.
+const lidParaFone = new Map();
+
+async function resolverLid(lid) {
+  const limpo = String(lid || "").replace(/\D/g, "");
+  if (!limpo) return null;
+  if (lidParaFone.has(limpo)) return lidParaFone.get(limpo);
+  try {
+    const r = await axios.post(
+      `${EVOLUTION_URL}/chat/findMessages/${EVOLUTION_INSTANCE}`,
+      { where: { key: { remoteJid: limpo + "@lid" } }, page: 1, offset: 40 },
+      { headers: EVOLUTION_HEADERS(), timeout: 15000 }
+    );
+    const recs = r.data?.messages?.records || [];
+    for (const m of recs) {
+      const alt = m.key?.remoteJidAlt || m.key?.senderPn || "";
+      const n = String(alt).replace(/@.*/, "").replace(/\D/g, "");
+      if (n && n.length >= 10 && n.length <= 13) {
+        lidParaFone.set(limpo, n);
+        console.log("[LID] Resolvido", limpo, "->", n);
+        return n;
+      }
+    }
+    lidParaFone.set(limpo, null);   // não insiste a cada mensagem
+    console.warn("[LID] Não resolvido:", limpo, "| nenhuma mensagem do histórico tem telefone");
+    return null;
+  } catch (err) {
+    console.error("[LID] Falha ao resolver:", err.response?.status || err.message);
+    return null;
+  }
+}
+
+function ehLidNaoTelefone(dest) {
+  const d = String(dest || "");
+  if (d.endsWith("@g.us")) return false;
+  const n = sanitizePhone(d);
+  return n.length >= 14;
+}
+
 async function sendZAPIMessage(phone, text) {
+  if (ehLidNaoTelefone(phone)) {
+    console.error("[ENVIO BLOQUEADO] Destino é LID, não telefone:", phone, "| trecho:", String(text).slice(0, 60));
+    throw new Error("destino_lid");
+  }
   await axios.post(
     `${EVOLUTION_URL}/message/sendText/${EVOLUTION_INSTANCE}`,
     { number: destinoWpp(phone), text },
