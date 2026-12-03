@@ -112,6 +112,55 @@ const blocoSite = SITE
   ? `Se a pessoa quiser ver o que tem antes de falar com o vendedor, o estoque está no site: ${SITE}. Ofereça o link uma vez, sem usar isso como desculpa pra não atender.`
   : "";
 
+// Piso de preço da loja: abaixo disto não existe moto no pátio. Quem chega
+// querendo gastar menos que isso não é um lead ruim — é um lead que a loja não
+// tem como atender com o estoque de hoje, e por isso não pode disputar o topo
+// da fila com quem cabe na tabela. Decisão do Victor em 03/12/2026.
+const PISO_PRECO = 15000;
+
+// Converte o jeito que a pessoa fala em número: "12 mil", "R$ 12.000", "12k",
+// "até 10 mil", "entre 10 e 12 mil", "uns 9,5 mil".
+//
+// Em faixa, fica com o TETO ("de 10 a 14 mil" vale 14000). É de propósito: a
+// dúvida tem que correr a favor do lead, senão a gente esfria quem na verdade
+// alcança a tabela.
+//
+// `exigirMarcador` existe porque texto de moto é cheio de número que não é
+// dinheiro. Medido em produção: "YAMAHA FZ15 2026" foi lido como R$ 2.026 e
+// esfriou um lead morno sem motivo nenhum. No campo `modelo` só vale número
+// com marca explícita de valor ("mil", "k", "R$"); no campo `orcamento`, que
+// já é sobre dinheiro, número solto passa — menos o que é claramente ano.
+function valorEmReais(texto, exigirMarcador = false) {
+  const t = String(texto || "").toLowerCase().replace(/\s+/g, " ");
+  if (!t) return null;
+  const achados = [];
+  // "12 mil", "12,5 mil", "12k"
+  const re1 = /(\d{1,3}(?:[.,]\d{1,3})?)\s*(?:mil|k\b)/g;
+  let m;
+  while ((m = re1.exec(t))) {
+    const n = parseFloat(m[1].replace(".", "").replace(",", "."));
+    if (!isNaN(n)) achados.push(n * 1000);
+  }
+  // "R$ 12.000", "R$ 12000", "12.500,00" — com cifrão ou com separador de
+  // milhar, que é o que distingue valor de ano e de cilindrada.
+  const re2 = /(?:r\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{2})?|\d{4,6})|(\d{1,3}(?:\.\d{3})+(?:,\d{2})?))/g;
+  while ((m = re2.exec(t))) {
+    const n = parseFloat(String(m[1] || m[2]).replace(/\./g, "").replace(",", "."));
+    if (!isNaN(n) && n >= 1000) achados.push(n);
+  }
+  // Número solto só no campo de orçamento, e nunca o que parece ano.
+  if (!exigirMarcador) {
+    const re3 = /\b(\d{4,6})\b/g;
+    while ((m = re3.exec(t))) {
+      const n = parseInt(m[1], 10);
+      const pareceAno = n >= 1900 && n <= 2100;
+      if (!pareceAno && n >= 1000) achados.push(n);
+    }
+  }
+  if (!achados.length) return null;
+  return Math.max(...achados);
+}
+
 module.exports = {
   name: "Dani",
   company: "Protásio Motos",
@@ -655,6 +704,7 @@ Você não diz taxa de juros, não calcula parcela e não diz que o crédito apr
       interesse:     { opcoes: ["modelo_definido", "categoria", "indefinido"],
                        desc: "modelo_definido se citou uma moto específica; categoria se citou tipo de uso, cilindrada ou faixa de valor; indefinido se só quer 'uma moto'" },
       modelo:        { desc: "a moto ou o tipo que quer, nas palavras dela (ex: Fazer 250; uma 160 pra trabalhar; até 15 mil)", conferir: true },
+      orcamento:     { desc: "quanto ela disse que quer gastar NA MOTO, com as palavras dela (ex: até 12 mil; uns 10 mil; entre 15 e 20 mil). NÃO é o valor da entrada e NÃO é o valor da parcela — se ela só falou de entrada ou de parcela, deixe vazio", conferir: true },
       pagamento:     { opcoes: ["a_vista", "financiamento", "indefinido"],
                        desc: "como pretende pagar o valor (ou a diferença, se der moto na troca)" },
       tem_troca:     { opcoes: ["sim", "nao"], desc: "se vai dar uma moto na troca" },
@@ -678,7 +728,7 @@ Você não diz taxa de juros, não calcula parcela e não diz que o crédito apr
     rotulos: {
       nome: "Nome", cidade: "Cidade", interesse: "Interesse", modelo: "Moto",
       pagamento: "Pagamento", tem_troca: "Troca", moto_troca: "Moto na troca",
-      entrada: "Entrada", valor_entrada: "Valor da entrada", cnh: "CNH", cpf: "CPF",
+      entrada: "Entrada", valor_entrada: "Valor da entrada", orcamento: "Orçamento", cnh: "CNH", cpf: "CPF",
       idade: "Idade", nascimento: "Nascimento", renda: "Renda", prestacao: "Parcela que cabe",
       ano_moto: "Ano da moto", observacoes: "Obs.",
     },
@@ -824,7 +874,27 @@ Você não diz taxa de juros, não calcula parcela e não diz que o crédito apr
       // "sem_dados", já que essas perguntas não são mais feitas.
       const campos = naoFinancia ? ["pagamento", "tem_troca"] : ["pagamento", "cnh", "cpf", "entrada"];
       const conhecidos = campos.filter(k => c[k]).length + (c.interesse || c.modelo ? 1 : 0);
-      const temperatura = conhecidos < 2 ? "sem_dados" : score >= 65 ? "quente" : score >= 35 ? "morno" : "frio";
+      let temperatura = conhecidos < 2 ? "sem_dados" : score >= 65 ? "quente" : score >= 35 ? "morno" : "frio";
+
+      // Orçamento abaixo do piso da loja: esfria, por mais completa que esteja a
+      // ficha. Quem quer gastar 10 mil pode ter CNH, CPF livre, pagar à vista e
+      // tirar 85 de nota — e não existe moto no pátio para ele. Esse lead não
+      // pode estar na frente de quem cabe na tabela.
+      //
+      // Teto em "frio" em vez de desconto de pontos de propósito: desconto some
+      // no meio da soma e o vendedor não entende por que o lead desceu. Teto com
+      // motivo escrito aparece na fila com a razão do lado.
+      //
+      // O orçamento só conta se a PESSOA falou (campo com `conferir`), e procura
+      // também no texto livre do modelo, onde "uma 160 até 12 mil" costuma cair.
+      // Faixa fica com o teto, então "de 14 a 18 mil" não esfria ninguém.
+      const orcamento = valorEmReais(c.orcamento) || valorEmReais(c.modelo, true);
+      if (orcamento && orcamento < PISO_PRECO) {
+        const emMil = n => "R$ " + (n / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + " mil";
+        motivos.push(`Orçamento de ${emMil(orcamento)}: abaixo do piso da loja (${emMil(PISO_PRECO)})`);
+        if (temperatura === "quente" || temperatura === "morno") temperatura = "frio";
+      }
+
       return { score, temperatura, motivos, faltando };
     },
 
