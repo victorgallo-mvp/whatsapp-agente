@@ -1594,24 +1594,31 @@ app.post("/webhook", async (req, res) => {
 
     if (body.isGroup) return;
 
-    // Telefone que é LID: tenta resolver pelo histórico antes de seguir. Sem
-    // isso o lead nasce com o LID como chave e toda resposta vai para o vazio.
+    // Chegou com o código interno do WhatsApp (@lid) em vez do telefone: tenta
+    // descobrir o telefone no histórico, porque os leads antigos estão todos
+    // arquivados por telefone e trocar a chave mantém a conversa inteira numa
+    // pasta só.
+    //
+    // NÃO ACHOU O TELEFONE: SEGUE NORMAL. Antes isto desistia aqui — gravava a
+    // mensagem do cliente, calava a IA e, se a mensagem fosse da atendente,
+    // JOGAVA FORA. O descarte era o pior: a mensagem dela é justamente a que
+    // pausa a IA, e sem ela a IA ficava livre para falar por cima. Nas últimas
+    // 72h, 572 mensagens que saíram do número vieram com código sem telefone
+    // ao lado.
+    //
+    // O silêncio tinha motivo na época: resposta endereçada a um LID ia para o
+    // vazio, e ficar calado era melhor que insistir com alguém que nunca
+    // recebe. Esse motivo acabou em 03/12/2026, quando o envio por LID foi
+    // testado e entregou (duas vezes, confirmado no aparelho do Victor). Como
+    // dá para responder pelo código, não existe mais razão para emudecer nem
+    // para descartar nada.
     if (ehLidNaoTelefone(body.phone)) {
       const resolvido = await resolverLid(body.phone);
       if (resolvido) {
         console.log("[LID] Trocando chave do lead:", body.phone, "->", resolvido);
         body.phone = resolvido;
       } else {
-        // Não dá para responder quem a gente não sabe alcançar. Grava para a
-        // conversa não sumir e segue em silêncio | melhor calado que insistindo
-        // com alguém que nunca recebe, que foi o que aconteceu por dois dias.
-        if (!body.fromMe && body.text?.message) {
-          await upsertLead(body.phone, {}).catch(() => {});
-          await addToHistory(body.phone, "user", body.text.message).catch(() => {});
-          await db.query(`UPDATE leads SET olivia_ativa = FALSE WHERE phone = $1`, [body.phone]).catch(() => {});
-        }
-        console.warn("[LID] Sem telefone conhecido, IA silenciada para:", body.phone);
-        return;
+        console.log("[LID] Telefone desconhecido, seguindo pelo código:", body.phone);
       }
     }
 
