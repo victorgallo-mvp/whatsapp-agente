@@ -1030,6 +1030,19 @@ const processingUsers   = new Set();
 const DEBOUNCE_MS       = AGENT_CONFIG.debounceMs || 5000;
 const POST_RESPONSE_MS  = 5000;
 
+// Idade a partir da qual a mensagem do cliente deixa de ser tratada como
+// "chegou agora". Toda reconexão do WhatsApp despeja de uma vez a fila que
+// ficou pendurada: em 03/12 a instância da Protásio reconectou 30 vezes num dia
+// e as mensagens chegaram em rajadas a cada ~50 minutos, uma conversa inteira
+// gravada no mesmo segundo.
+//
+// Passar desta idade NÃO cala a IA — só manda ela conferir antes de falar. A
+// primeira versão disto era um corte cego: mensagem velha não era respondida,
+// ponto. Está errado. Se ninguém humano continuou a conversa, não existe quem
+// atropelar, e responder atrasado é melhor que deixar o cliente sem resposta.
+// Quem decide é a pergunta do `humanoFalouDepois` abaixo.
+const IDADE_MAXIMA_MS   = (AGENT_CONFIG.idadeMaximaMin || 10) * 60 * 1000;
+
 // "Digitando..." enquanto a janela de debounce corre. Com 15 segundos de espera
 // — que é o que a Protásio pediu para conseguir ler a rajada inteira antes de
 // responder — o silêncio fica longo demais e a pessoa acha que ninguém viu a
@@ -1184,6 +1197,40 @@ async function processarMensagensPendentes(userId) {
       return;
     }
 
+    // Rajada composta só de mensagem velha: provavelmente é fila de reconexão.
+    // Não é motivo para calar — é motivo para conferir. Pergunta ao WhatsApp se
+    // alguém respondeu este chat do celular depois da última mensagem do
+    // cliente. Se respondeu, a conversa já tem dono e a IA sai de cena. Se não
+    // respondeu, ela atende normalmente, mesmo atrasada: o cliente está lá
+    // esperando e não existe ninguém para atropelar.
+    //
+    // Se qualquer item da rajada for recente, a pessoa está escrevendo agora e
+    // nem vale a consulta — responde direto, com o contexto inteiro, inclusive
+    // o que veio atrasado.
+    if (pending.items.length && pending.items.every(i => i.antiga)) {
+      const tsMaisNovo = Math.max(...pending.items.map(i => i.ts || 0));
+      try {
+        const falaHumana = await humanoFalouDepois(userId, tsMaisNovo);
+        if (falaHumana) {
+          const quando = new Date(Number(falaHumana.messageTimestamp) * 1000).toISOString();
+          console.log("[OLIVIA] Fila de reconexão e a atendente já respondeu em", quando, "— IA sai de cena:", userId);
+          // Deixa o lead no estado em que ele já está de fato. Sem isto a
+          // consulta se repetiria em cada mensagem da mesma fila.
+          await db.query(`UPDATE leads SET olivia_ativa = FALSE WHERE phone = $1`, [userId]).catch(() => {});
+          pararDigitando(userId);
+          return;
+        }
+        console.log("[OLIVIA] Fila de reconexão, mas ninguém respondeu este chat — atendendo mesmo atrasado:", userId);
+      } catch (err) {
+        // Sem resposta do Evolution não há como saber, e também não haveria como
+        // enviar: a mesma API que falhou aqui é a que entrega a mensagem. Calar
+        // é o lado seguro, e a mensagem do cliente já está no histórico acima.
+        console.error("[OLIVIA] Não deu para conferir se a atendente respondeu (", err.response?.status || err.message, ") — calando por segurança:", userId);
+        pararDigitando(userId);
+        return;
+      }
+    }
+
     // getHistory já traz a mensagem atual (foi gravada logo acima), então a
     // query sai daqui direto — antes ela era concatenada de novo, duplicando a
     // mensagem e deixando só UMA anterior de contexto real.
@@ -1214,6 +1261,22 @@ async function processarMensagensPendentes(userId) {
       messages:   mensagensComData(historico),
     }, sistema);
     if (!reply) return;
+
+    // Segunda checagem de pausa, agora encostada no envio. A primeira acontece
+    // antes do RAG e do modelo, e entre as duas passam uns 20 a 25 segundos
+    // (debounce de 15s mais a geração). É exatamente nessa janela que a
+    // atendente abre a conversa no celular e responde: a pausa dela chega com a
+    // resposta da IA já pronta na mão, e a IA mandava mesmo assim.
+    //
+    // Fica antes do addToHistory de propósito. Abortar depois de gravar deixaria
+    // no banco uma fala que o cliente nunca recebeu, que é pior do que o bug:
+    // envenena o contexto das próximas respostas e mente no painel.
+    const leadAgora = await getLead(userId);
+    if (leadAgora?.olivia_ativa === false) {
+      console.log("[OLIVIA] Pausada durante a geração — resposta descartada sem enviar:", userId);
+      pararDigitando(userId);
+      return;
+    }
 
     await addToHistory(userId, "assistant", reply);
     const conflito = await verificarGatilhos(reply, userId);
@@ -1444,6 +1507,12 @@ function parseWebhookBody(raw) {
   return {
     phone,
     fromMe:      key.fromMe  || false,
+    // Horário em que o WhatsApp registrou a mensagem, em segundos. É a única
+    // forma de saber se ela é de agora ou se veio da fila que o WhatsApp
+    // despeja a cada reconexão. Pode faltar em tipos exóticos — nesse caso
+    // fica null e o fluxo trata como mensagem nova, que é o comportamento
+    // antigo.
+    timestamp:   Number(data.messageTimestamp) || null,
     isGroup:     jid.endsWith("@g.us"),
     isForwarded: !!(data.contextInfo?.isForwarded || msg.extendedTextMessage?.contextInfo?.isForwarded),
     anuncio:     extrairAnuncio(data, msg),
@@ -1474,6 +1543,13 @@ app.post("/webhook", async (req, res) => {
     if (req.body.event && req.body.event !== "messages.upsert") return;
     const body = parseWebhookBody(req.body);
     console.log("[WEBHOOK] phone:", body.phone, "| fromMe:", body.fromMe, "| isGroup:", body.isGroup, "| temTexto:", !!body.text?.message, "| temImagem:", !!body.image);
+
+    // Idade real da mensagem. Negativa (relógio do servidor atrás do WhatsApp)
+    // conta como zero: na dúvida, trata como nova e responde, que é melhor que
+    // emudecer a IA por desencontro de relógio.
+    const idadeMs   = body.timestamp ? Math.max(Date.now() - body.timestamp * 1000, 0) : 0;
+    const msgAntiga = idadeMs > IDADE_MAXIMA_MS;
+    console.log("[WEBHOOK] idade da mensagem:", Math.round(idadeMs / 1000) + "s", msgAntiga ? "| ANTIGA, nao dispara resposta" : "");
 
     if (body.isGroup) return;
 
@@ -1674,7 +1750,7 @@ app.post("/webhook", async (req, res) => {
         if (!transcricao) throw new Error("Transcrição vazia");
         console.log("[AUDIO] Transcrito:", transcricao.substring(0, 100));
         upsertLead(body.phone, {}).catch(() => {});
-        enfileirarMensagem(body.phone, { content: transcricao });
+        enfileirarMensagem(body.phone, { content: transcricao, antiga: msgAntiga, ts: body.timestamp });
       } catch (err) {
         console.error("[AUDIO] Falha na transcrição:", err.response?.data || err.message);
         await avisarSeAtiva("Recebido, nosso consultor entrará em contato em breve.");
@@ -1725,7 +1801,7 @@ app.post("/webhook", async (req, res) => {
 
       upsertLead(userId, {}).catch(err => console.error("[WEBHOOK] upsertLead imagem erro:", err.message));
       encaminharFotoAvaliacao(userId, body.rawMsg, body.image.caption || "", descricao).catch(() => {});
-      enfileirarMensagem(userId, { content: "[o cliente enviou uma imagem" + caption + descricao + "]" });
+      enfileirarMensagem(userId, { content: "[o cliente enviou uma imagem" + caption + descricao + "]", antiga: msgAntiga, ts: body.timestamp });
       return;
     }
 
@@ -1746,7 +1822,7 @@ app.post("/webhook", async (req, res) => {
     console.log("[" + userId + "] " + body.text.message);
     // Garante que o lead existe no banco imediatamente (antes de Olivia processar)
     upsertLead(userId, {}).catch(err => console.error("[WEBHOOK] upsertLead erro:", err.message));
-    enfileirarMensagem(userId, { content: body.text.message });
+    enfileirarMensagem(userId, { content: body.text.message, antiga: msgAntiga, ts: body.timestamp });
 
   } catch (err) {
     console.error("Erro:", err.response?.data || err.message);
@@ -1813,6 +1889,48 @@ async function resolverLid(lid) {
     console.error("[LID] Falha ao resolver:", err.response?.status || err.message);
     return null;
   }
+}
+
+// Pergunta ao Evolution se alguém respondeu este chat DO CELULAR depois de um
+// certo instante. É a única fonte confiável para isso: o nosso banco só conhece
+// o que o webhook entregou, e numa reconexão a resposta da atendente pode vir
+// numa rajada POSTERIOR à mensagem do cliente que a provocou. Quem olha só o
+// nosso histórico conclui "ninguém respondeu" e manda a IA falar por cima.
+//
+// A separação de autor é por prefixo do id: o que sai pela API vem como 3EB0...
+// (é a própria IA), o resto é aparelho. Medido em 770 envios reais.
+//
+// Duas consultas porque o WhatsApp está migrando para @lid: o chat fica
+// guardado sob o LID e as mensagens que NÓS enviamos ficam sob o telefone.
+// Consultar só uma das chaves devolve metade da conversa — foi assim que eu
+// achei "2 mensagens" num chat que tinha 53.
+async function humanoFalouDepois(phone, desdeTs) {
+  if (!desdeTs) return null;
+  const jid = String(phone).replace(/\D/g, "") + "@s.whatsapp.net";
+  const consultar = async where => {
+    try {
+      const r = await axios.post(
+        `${EVOLUTION_URL}/chat/findMessages/${EVOLUTION_INSTANCE}`,
+        { where, page: 1, offset: 60 },
+        { headers: EVOLUTION_HEADERS(), timeout: 15000 }
+      );
+      return r.data?.messages?.records || [];
+    } catch (err) {
+      throw err;
+    }
+  };
+  const recs = [
+    ...await consultar({ key: { remoteJidAlt: jid } }),
+    ...await consultar({ key: { remoteJid: jid } }),
+  ];
+  const humanas = recs.filter(m =>
+    m.key?.fromMe &&
+    !/^3EB0/i.test(m.key.id || "") &&
+    Number(m.messageTimestamp) > desdeTs
+  );
+  if (!humanas.length) return null;
+  humanas.sort((a, b) => b.messageTimestamp - a.messageTimestamp);
+  return humanas[0];
 }
 
 function ehLidNaoTelefone(dest) {
