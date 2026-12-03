@@ -1897,37 +1897,65 @@ async function resolverLid(lid) {
 // numa rajada POSTERIOR à mensagem do cliente que a provocou. Quem olha só o
 // nosso histórico conclui "ninguém respondeu" e manda a IA falar por cima.
 //
-// A separação de autor é por prefixo do id: o que sai pela API vem como 3EB0...
-// (é a própria IA), o resto é aparelho. Medido em 770 envios reais.
+// Não existe campo que diga "isto foi a IA" e "isto foi uma pessoa". Eu tentei
+// dois e os dois mentem: o prefixo do id (3EB0) e o campo `source` ("web")
+// valem IGUAL para a nossa API e para o WhatsApp Web — porque a API é um
+// cliente web. Medido: das 1.201 mensagens enviadas pelo número, 466 são
+// "3EB0/web", e no meio delas tem "oi Davi" e "deu certo? para mim apareceu
+// que não deu kk", que obviamente é gente digitando no computador.
+//
+// Então a pergunta vira outra, e essa a gente responde com certeza: ESTA
+// MENSAGEM ESTÁ NOS NOSSOS REGISTROS? Tudo que a IA manda é gravado antes de
+// sair. O que saiu do número e não está lá, saiu da mão de alguém.
 //
 // Duas consultas porque o WhatsApp está migrando para @lid: o chat fica
 // guardado sob o LID e as mensagens que NÓS enviamos ficam sob o telefone.
 // Consultar só uma das chaves devolve metade da conversa — foi assim que eu
 // achei "2 mensagens" num chat que tinha 53.
+function textoDaMsgEvolution(m) {
+  const x = m.message || {};
+  return x.conversation
+      || x.extendedTextMessage?.text
+      || x.imageMessage?.caption
+      || x.videoMessage?.caption
+      || null;
+}
+
 async function humanoFalouDepois(phone, desdeTs) {
   if (!desdeTs) return null;
   const jid = String(phone).replace(/\D/g, "") + "@s.whatsapp.net";
   const consultar = async where => {
-    try {
-      const r = await axios.post(
-        `${EVOLUTION_URL}/chat/findMessages/${EVOLUTION_INSTANCE}`,
-        { where, page: 1, offset: 60 },
-        { headers: EVOLUTION_HEADERS(), timeout: 15000 }
-      );
-      return r.data?.messages?.records || [];
-    } catch (err) {
-      throw err;
-    }
+    const r = await axios.post(
+      `${EVOLUTION_URL}/chat/findMessages/${EVOLUTION_INSTANCE}`,
+      { where, page: 1, offset: 60 },
+      { headers: EVOLUTION_HEADERS(), timeout: 15000 }
+    );
+    return r.data?.messages?.records || [];
   };
   const recs = [
     ...await consultar({ key: { remoteJidAlt: jid } }),
     ...await consultar({ key: { remoteJid: jid } }),
   ];
-  const humanas = recs.filter(m =>
-    m.key?.fromMe &&
-    !/^3EB0/i.test(m.key.id || "") &&
-    Number(m.messageTimestamp) > desdeTs
-  );
+  const saiuDepois = recs.filter(m => m.key?.fromMe && Number(m.messageTimestamp) > desdeTs);
+  if (!saiuDepois.length) return null;
+
+  const nossas = (await db.query(
+    `SELECT content FROM mensagens
+      WHERE user_id = $1 AND role = 'assistant' AND content NOT LIKE '[DIRETO]%'`,
+    [phone]
+  )).rows.map(r => String(r.content).trim().slice(0, 40)).filter(Boolean);
+
+  // Sem texto para comparar (áudio, figurinha, imagem sem legenda) conta como
+  // pessoa: a IA quase não manda mídia, e o erro cai para o lado de ficar
+  // calada, que é o lado certo para errar aqui.
+  const ehNossa = m => {
+    const t = textoDaMsgEvolution(m);
+    if (!t) return false;
+    const inicio = t.trim().slice(0, 40);
+    return nossas.some(n => n === inicio || n.startsWith(inicio) || inicio.startsWith(n));
+  };
+
+  const humanas = saiuDepois.filter(m => !ehNossa(m));
   if (!humanas.length) return null;
   humanas.sort((a, b) => b.messageTimestamp - a.messageTimestamp);
   return humanas[0];
