@@ -363,7 +363,7 @@ async function encaminharArteParaOperador(phone, rawMsg, caption) {
     const { base64, mimetype } = await obterBase64Midia(rawMsg);
     await axios.post(
       `${EVOLUTION_URL}/message/sendMedia/${EVOLUTION_INSTANCE}`,
-      { number: sanitizePhone(NOTIFICACOES.whatsapp_responsavel), mediatype: "image", media: base64, mimetype, caption: captionText },
+      { number: destinoWpp(NOTIFICACOES.whatsapp_responsavel), mediatype: "image", media: base64, mimetype, caption: captionText },
       { headers: EVOLUTION_HEADERS() }
     );
     console.log("[ARTE] Encaminhada para operador de:", phone);
@@ -966,7 +966,7 @@ async function processarMensagemResponsavel(body) {
       const { base64, mimetype } = await obterBase64Midia(body.rawMsg);
       const mediaType   = body.image ? "image" : "document";
       const captionText = intro + (conteudo ? "\n" + conteudo : "");
-      const payload     = { number: sanitizePhone(clientePhone), mediatype: mediaType, media: base64, mimetype, caption: captionText };
+      const payload     = { number: destinoWpp(clientePhone), mediatype: mediaType, media: base64, mimetype, caption: captionText };
       if (body.document) payload.fileName = body.document.fileName || "documento.pdf";
       await axios.post(
         `${EVOLUTION_URL}/message/sendMedia/${EVOLUTION_INSTANCE}`,
@@ -1064,7 +1064,7 @@ async function mostrarDigitando(userId) {
     try {
       await axios.post(
         `${EVOLUTION_URL}/chat/sendPresence/${EVOLUTION_INSTANCE}`,
-        { number: sanitizePhone(userId), presence: "composing", delay: 4000 },
+        { number: destinoWpp(userId), presence: "composing", delay: 4000 },
         { headers: EVOLUTION_HEADERS() }
       );
     } catch (err) {
@@ -1194,6 +1194,47 @@ async function processarMensagensPendentes(userId) {
     const lead = await getLead(userId);
     if (lead?.olivia_ativa === false) {
       console.log("[OLIVIA] Desativada para:", userId);
+      return;
+    }
+
+    // REDE DE SEGURANÇA: a conversa manda mais que o sinalizador.
+    //
+    // O silêncio da IA dependia de um único campo (`olivia_ativa`) que precisa
+    // ter sido GRAVADO com sucesso. Quando a gravação não acontece, não havia
+    // segunda linha de defesa — e ela não acontece em três situações reais:
+    // o lead ainda não existe na tabela, o `upsertLead` falhou e só logou, ou a
+    // mensagem da atendente chegou com um código que não deu para traduzir e
+    // foi descartada antes de pausar nada.
+    //
+    // Em 03/12/2026 isso apareceu duas vezes, as duas por conversa recuperada
+    // sem registro de lead. A segunda foi numa venda fechada, com financiamento
+    // aprovado e contrato assinado: a IA se apresentou do zero e a Dani teve que
+    // explicar ao cliente, por áudio, que "ela está em treinamento".
+    //
+    // A resposta já estava na conversa: as mensagens da Dani estavam ali, no
+    // histórico, visíveis. Era só olhar. Isto olha.
+    //
+    // Não precisa de lista de exceção para a saudação automática do WhatsApp
+    // Business: ela foi desativada no aparelho em 03/12/2026, e os 16 leads que
+    // a têm no histórico já estão todos com a IA desligada — conferido antes de
+    // escrever isto. Se algum dia voltar a existir automação saindo do número,
+    // ela entra aqui como exceção declarada, nunca por adivinhação.
+    const falaDaLoja = await db.query(
+      `SELECT content FROM mensagens
+        WHERE user_id = $1 AND role = 'assistant' AND content LIKE '[DIRETO]%'
+        ORDER BY created_at DESC LIMIT 1`,
+      [userId]
+    ).catch(() => ({ rows: [] }));
+    if (falaDaLoja.rows.length) {
+      const trecho = String(falaDaLoja.rows[0].content).replace(/^\[DIRETO\]\s*/, "").replace(/\s+/g, " ").slice(0, 60);
+      console.log("[OLIVIA] Tem gente da loja nesta conversa — IA não fala. Última fala:", trecho);
+      // Alinha o sinalizador com a realidade, para o painel mostrar certo e
+      // para a próxima mensagem sair na primeira checagem, sem esta consulta.
+      await db.query(
+        `UPDATE leads SET olivia_ativa = FALSE, assumido_em = COALESCE(assumido_em, NOW()) WHERE phone = $1`,
+        [userId]
+      ).catch(() => {});
+      pararDigitando(userId);
       return;
     }
 
@@ -1836,12 +1877,29 @@ function sanitizePhone(phone) {
   return (phone || "").replace(/\D/g, "");
 }
 
-// Destino pode ser telefone ou grupo. Grupo vem como JID terminado em @g.us e
-// não pode passar por sanitizePhone, que arrancaria o sufixo e transformaria o
-// grupo num número inexistente.
+// Destino pode ser telefone, grupo ou o código interno do WhatsApp (LID).
+// Nenhum dos dois últimos pode passar por sanitizePhone, que arrancaria o
+// sufixo e transformaria o endereço num número inexistente.
+//
+// SOBRE O LID: o WhatsApp está trocando telefone por um código interno de 14 a
+// 15 dígitos, e hoje 98% das mensagens de cliente chegam assim — medido em 967
+// mensagens de 72h. Durante dois dias a gente mandou resposta para esse código
+// COMO SE FOSSE TELEFONE: o endereço virava um número que não existe, 24
+// respostas sumiram no vazio e a IA seguiu falando sozinha enquanto a pessoa
+// conversava com a vendedora. Por isso o envio para LID ficou bloqueado.
+//
+// Testado em 03/12/2026 com o número do Victor: endereçando como `<código>@lid`
+// a mensagem CHEGA — `DELIVERY_ACK` no registro e confirmação visual dele. O
+// bloqueio então vira o contrário: em vez de recusar, endereça certo.
+//
+// O corte em 14 dígitos é o mesmo que o código já usava: telefone brasileiro
+// com DDI tem 12 ou 13. Um número internacional de 14 dígitos cairia aqui por
+// engano — as três lojas são locais, então fica assim e anotado.
 function destinoWpp(dest) {
   const d = String(dest || "");
-  return d.endsWith("@g.us") ? d : sanitizePhone(d);
+  if (d.endsWith("@g.us") || d.endsWith("@lid")) return d;
+  const n = sanitizePhone(d);
+  return n.length >= 14 ? n + "@lid" : n;
 }
 
 // LID NÃO É TELEFONE, E MANDAR PARA ELE É MANDAR PARA O VAZIO. O WhatsApp está
@@ -1969,10 +2027,6 @@ function ehLidNaoTelefone(dest) {
 }
 
 async function sendZAPIMessage(phone, text) {
-  if (ehLidNaoTelefone(phone)) {
-    console.error("[ENVIO BLOQUEADO] Destino é LID, não telefone:", phone, "| trecho:", String(text).slice(0, 60));
-    throw new Error("destino_lid");
-  }
   await axios.post(
     `${EVOLUTION_URL}/message/sendText/${EVOLUTION_INSTANCE}`,
     { number: destinoWpp(phone), text },
@@ -1983,7 +2037,7 @@ async function sendZAPIMessage(phone, text) {
 async function wppSendImage(phone, imageUrl, caption = "") {
   await axios.post(
     `${EVOLUTION_URL}/message/sendMedia/${EVOLUTION_INSTANCE}`,
-    { number: sanitizePhone(phone), mediatype: "image", media: imageUrl, caption },
+    { number: destinoWpp(phone), mediatype: "image", media: imageUrl, caption },
     { headers: EVOLUTION_HEADERS() }
   );
 }
@@ -1991,7 +2045,7 @@ async function wppSendImage(phone, imageUrl, caption = "") {
 async function wppSendDocument(phone, documentUrl, fileName, caption = "") {
   await axios.post(
     `${EVOLUTION_URL}/message/sendMedia/${EVOLUTION_INSTANCE}`,
-    { number: sanitizePhone(phone), mediatype: "document", media: documentUrl, fileName, caption },
+    { number: destinoWpp(phone), mediatype: "document", media: documentUrl, fileName, caption },
     { headers: EVOLUTION_HEADERS() }
   );
 }
@@ -2298,7 +2352,7 @@ async function verificarGatilhos(reply, userId) {
         const { base64, mimetype } = await obterBase64Midia(arteRaw);
         await axios.post(
           `${EVOLUTION_URL}/message/sendMedia/${EVOLUTION_INSTANCE}`,
-          { number: sanitizePhone(NOTIFICACOES.whatsapp_responsavel), mediatype: "image", media: base64, mimetype, caption: "Imagem enviada por " + nome + captionObs },
+          { number: destinoWpp(NOTIFICACOES.whatsapp_responsavel), mediatype: "image", media: base64, mimetype, caption: "Imagem enviada por " + nome + captionObs },
           { headers: EVOLUTION_HEADERS() }
         );
         console.log("Arte encaminhada para o responsavel.");
@@ -2402,7 +2456,7 @@ async function verificarGatilhos(reply, userId) {
         const { base64, mimetype } = await obterBase64Midia(arteRaw);
         await axios.post(
           `${EVOLUTION_URL}/message/sendMedia/${EVOLUTION_INSTANCE}`,
-          { number: sanitizePhone(NOTIFICACOES.whatsapp_responsavel), mediatype: "image", media: base64, mimetype, caption: `Arte de ${nome} — alteração solicitada: ${alteracao}` },
+          { number: destinoWpp(NOTIFICACOES.whatsapp_responsavel), mediatype: "image", media: base64, mimetype, caption: `Arte de ${nome} — alteração solicitada: ${alteracao}` },
           { headers: EVOLUTION_HEADERS() }
         );
         console.log("[ARTE_REVISAO] Arte encaminhada ao responsavel com descricao de alteracao.");
@@ -3278,7 +3332,7 @@ app.post("/api/leads/:phone/send-image", async (req, res) => {
       const mime = mimeType || "image/jpeg";
       const ext  = mime.split("/")[1] || "jpg";
       payload = {
-        number:    sanitizePhone(phone),
+        number:    destinoWpp(phone),
         mediatype: "image",
         mimetype:  mime,
         fileName:  "imagem." + ext,
@@ -3287,7 +3341,7 @@ app.post("/api/leads/:phone/send-image", async (req, res) => {
       };
     } else {
       payload = {
-        number:    sanitizePhone(phone),
+        number:    destinoWpp(phone),
         mediatype: "image",
         media:     imageUrl.trim(),
         caption:   caption || "",
