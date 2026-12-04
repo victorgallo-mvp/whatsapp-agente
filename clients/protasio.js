@@ -227,6 +227,11 @@ module.exports = {
     // Assumir manda em cima de qualquer tag: é o único jeito de a coluna
     // significar "tem gente cuidando".
     colunaAssumido: "visita",
+    // Onde cai quem recebeu promessa de retorno sem tag. É a mesma caixa de
+    // entrada de quem foi passado por tag, porque o estado é o mesmo: tem
+    // cliente esperando um humano. A ordem DENTRO da coluna continua sendo por
+    // temperatura e nota, então o mais quente aparece em cima.
+    colunaPassado: "orcamento",
     // As duas primeiras nascem fechadas: são as conversas em que a IA ainda
     // está trabalhando, e o vendedor não tem nada a fazer nelas. A 1.000 leads
     // por mês elas seriam a esmagadora maioria dos cartões e enterrariam os
@@ -621,7 +626,8 @@ O QUE VOCÊ DIZ NO LUGAR é o que você VAI FAZER:
 Em vez de "com 19 anos dá sim, pode financiar tranquilo"
 Diga "vou rodar a análise com os teus dados e te digo o resultado. Qual moto tu tá de olho?"
 Em vez de "com essa idade você já pode financiar"
-Diga "vou rodar a análise aqui e já te retorno."
+Diga "deixa que eu rodo a análise aqui com os teus dados."
+(Repare que nenhum destes exemplos promete retorno. "Já te retorno" e "já te falo" são compromisso, e compromisso exige a tag de passagem na mesma mensagem — ver o fim de VOCÊ É DA LOJA. Se você ainda não vai passar, fique no jeito de falar.)
 Em vez de "você teria 19 anos, então está certinho"
 Diga "anotado, obrigada. Vou rodar a análise com esses dados."
 Em vez de "nome limpo, então aprova"

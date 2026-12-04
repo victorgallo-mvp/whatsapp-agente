@@ -1375,6 +1375,43 @@ async function processarMensagensPendentes(userId) {
       lastResponseTime[userId] = Date.now();
     }
 
+    // PROMESSA DE RETORNO LIGA O RELÓGIO DA FILA.
+    //
+    // O prompt já manda: no instante em que a frase promete retorno, a tag de
+    // passagem tem que vir na mesma mensagem. Medido em 04/12/2026: de 9
+    // promessas no dia, 5 saíram sem tag, e 4 dessas NUNCA passaram em momento
+    // nenhum depois. Num desses casos o cliente respondeu e ficou esperando 7
+    // horas e meia.
+    //
+    // E a cobrança de lead parado — que existe e funciona — não pegava nada
+    // disso, porque a consulta dela começa em `passado_em IS NOT NULL`, e
+    // `passado_em` só é escrito quando a tag dispara. Ou seja: o alarme nunca
+    // soube que tinha gente esperando. Não foi falha do alarme.
+    //
+    // Então a promessa passa a escrever o mesmo campo que a tag escreve. Daí o
+    // que já está construído roda sozinho: a cobrança vê o lead, respeita o
+    // teto da temperatura (quente 15 min, morno 120, frio 480) e avisa o grupo
+    // só se ninguém pegou. Nada de aviso imediato — 9 por dia na hora viraria
+    // ruído, e grupo ruidoso ninguém lê.
+    //
+    // A lista é a MESMA que o prompt enumera como compromisso, e de propósito
+    // NÃO inclui "deixa comigo" nem "vou atrás disso", que o prompt separa como
+    // jeito de falar sem promessa — foram 13 mensagens assim no mesmo dia, e
+    // nenhuma deve ligar relógio.
+    const PROMESSA_RETORNO = /\b(j[áa]\s+te\s+(falo|retorno|aviso|digo)|te\s+retorno\s+com|te\s+aviso\s+(assim|quando)|j[áa]\s+encaminho|j[áa]\s+te\s+mando\s+o\s+(valor|resultado))/i;
+    const emitiuTag = /\[(LEAD_QUALIFICADO|LEAD_CAPTURADO|PRECISA_SUPORTE|TRANSFERIR_ATENDENTE|CONSULTAR_TIME|AGENDAMENTO_SOLICITADO|VISITA_SOLICITADA|VENDA_FECHADA)\]/.test(reply);
+    if (replyLimpo && !emitiuTag && PROMESSA_RETORNO.test(replyLimpo)) {
+      const r = await db.query(
+        `UPDATE leads SET passado_em = NOW()
+          WHERE phone = $1 AND passado_em IS NULL AND assumido_em IS NULL AND assumido_por IS NULL`,
+        [userId]
+      ).catch(err => { console.error("[PROMESSA] Falha ao ligar o relógio:", err.message); return { rowCount: 0 }; });
+      if (r.rowCount > 0) {
+        console.log("[PROMESSA] Prometeu retorno sem passar — lead entrou na fila de cobrança:", userId);
+        broadcastSSE("leads_update", { phone: userId });
+      }
+    }
+
     // Confirmação formal do agendamento. Sai depois da fala dela, de propósito:
     // ela fecha o horário na conversa e o bloco formal chega em seguida, como
     // registro com endereço e ponto de referência. Roda mesmo se `replyLimpo`
@@ -3326,6 +3363,12 @@ app.get("/api/leads", async (req, res) => {
           if (col === null || peso(c) > peso(col)) col = c;
         });
         if (col) { l.coluna = col; continue; }
+        // Passado sem tag: é a promessa de retorno. Tem gente esperando, então
+        // a coluna é a mesma de quem foi passado por tag. Sem isto o lead caía
+        // em "Em atendimento", que MENTE — diz que a IA ainda está trabalhando
+        // quando ela já prometeu e saiu de cena. Era o lead invisível: não
+        // estava na caixa de entrada do time e não estava com vendedor nenhum.
+        if (l.passado_em && kb.colunaPassado) { l.coluna = kb.colunaPassado; continue; }
         // Sem tag: se o cliente voltou a falar depois da primeira resposta da
         // IA, a conversa está acontecendo. Se não, ele só chegou.
         l.coluna = (a.t_ia && a.t_user && new Date(a.t_user) > new Date(a.t_ia))
