@@ -116,7 +116,12 @@ const blocoSite = SITE
 // querendo gastar menos que isso não é um lead ruim — é um lead que a loja não
 // tem como atender com o estoque de hoje, e por isso não pode disputar o topo
 // da fila com quem cabe na tabela. Decisão do Victor em 03/12/2026.
-const PISO_PRECO = 15000;
+//
+// 15.000 -> 14.000 EM 04/12/2026. O catálogo da loja tem unidade a R$ 14.900,
+// então o piso de 15 mil estava acima do estoque real e esfriava gente que
+// cabe na tabela. Quem descobriu foi um erro meu: o lead que escolheu essa Biz
+// pelo catálogo entrou como frio com a ficha de financiamento inteira.
+const PISO_PRECO = 14000;
 
 // Converte o jeito que a pessoa fala em número: "12 mil", "R$ 12.000", "12k",
 // "até 10 mil", "entre 10 e 12 mil", "uns 9,5 mil".
@@ -940,8 +945,12 @@ Você não diz taxa de juros, não calcula parcela e não diz que o crédito apr
       // Faixa fica com o teto, então "de 14 a 18 mil" não esfria ninguém.
       const orcamento = valorEmReais(c.orcamento) || valorEmReais(c.modelo, true);
       if (orcamento && orcamento < PISO_PRECO) {
-        const emMil = n => "R$ " + (n / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 }) + " mil";
-        motivos.push(`Orçamento de ${emMil(orcamento)}: abaixo do piso da loja (${emMil(PISO_PRECO)})`);
+        // Valor cheio, não arredondado para "mil". Arredondando, "R$ 13.999"
+        // virava "R$ 14 mil" e o motivo saía "abaixo do piso da loja (R$ 14
+        // mil)" — o vendedor lia dois valores iguais e uma conclusão que não
+        // fechava.
+        const reais = n => "R$ " + n.toLocaleString("pt-BR", { maximumFractionDigits: 0 });
+        motivos.push(`Orçamento de ${reais(orcamento)}: abaixo do piso da loja (${reais(PISO_PRECO)})`);
         if (temperatura === "quente" || temperatura === "morno") temperatura = "frio";
       }
 
