@@ -267,6 +267,24 @@ async function initDb() {
     )
   `);
 
+  // Tradução entre o código interno do WhatsApp (@lid) e o telefone.
+  //
+  // Por que no banco e não na memória: a tradução vivia num Map, e Map morre em
+  // cada deploy. Em 03/12/2026 subiram cinco deploys — cinco vezes a tradução
+  // foi zerada e o sistema teve que redescobrir tudo perguntando ao Evolution,
+  // que responde conforme o pedaço de histórico que vem na amostra. Resultado:
+  // a MESMA pessoa resolve numa hora e não resolve na outra, e cada falha abre
+  // uma segunda pasta para ela. Guardado aqui, a tradução é aprendida uma vez e
+  // vale para sempre — a pasta de cada pessoa passa a ser determinística.
+  await db.query(`
+    CREATE TABLE IF NOT EXISTS lid_telefone (
+      lid         TEXT PRIMARY KEY,
+      phone       TEXT NOT NULL,
+      created_at  TIMESTAMPTZ DEFAULT NOW()
+    )
+  `);
+  await db.query(`CREATE INDEX IF NOT EXISTS idx_lid_telefone_phone ON lid_telefone (phone)`);
+
   console.log("Banco de dados pronto.");
 }
 
@@ -1594,6 +1612,18 @@ app.post("/webhook", async (req, res) => {
 
     if (body.isGroup) return;
 
+    // Mensagem que traz os dois identificadores ensina a tradução. É de graça:
+    // 3 de 4 mensagens trazem os dois, então a tabela se enche sozinha no
+    // caminho normal, em vez de depender de uma consulta ao Evolution no
+    // momento exato em que alguém precisa traduzir.
+    {
+      const k = req.body?.data?.key || {};
+      const j = String(k.remoteJid || ""), a = String(k.remoteJidAlt || k.senderPn || "");
+      const cod  = j.endsWith("@lid") ? j.replace("@lid", "") : (a.endsWith("@lid") ? a.replace("@lid", "") : null);
+      const fone = /^55\d{10,11}@/.test(a) ? a.replace(/@.*/, "") : (/^55\d{10,11}@/.test(j) ? j.replace(/@.*/, "") : null);
+      if (cod && fone) await aprenderLid(cod, fone);
+    }
+
     // Chegou com o código interno do WhatsApp (@lid) em vez do telefone: tenta
     // descobrir o telefone no histórico, porque os leads antigos estão todos
     // arquivados por telefone e trocar a chave mantém a conversa inteira numa
@@ -1909,28 +1939,61 @@ function destinoWpp(dest) {
   return n.length >= 14 ? n + "@lid" : n;
 }
 
-// LID NÃO É TELEFONE, E MANDAR PARA ELE É MANDAR PARA O VAZIO. O WhatsApp está
-// migrando para identificador interno de 14 a 15 dígitos (@lid); quando a
-// mensagem chega assim e sem `remoteJidAlt`, o lead nasce com o LID no lugar do
-// número, e daí toda resposta é enviada para um destino que não existe.
+// O WhatsApp está trocando telefone por um código interno de 14 a 15 dígitos
+// (@lid). Hoje 98% das mensagens de cliente chegam assim; quem chega por
+// telefone é contato salvo na agenda, ou seja, a equipe da loja.
 //
-// Aconteceu em produção por dois dias: 24 respostas gravadas como enviadas,
-// ZERO registradas no WhatsApp, e a Dani insistindo a cada 100 minutos ("algo
-// me diz que a gente está com problema de comunicação") enquanto a pessoa de
-// verdade conversava com a vendedora pelo telefone real. Falhar em silêncio foi
-// o pior aspecto: nada no log, nada no painel.
+// POR QUE AINDA TRADUZIMOS, SE DÁ PARA RESPONDER PELO CÓDIGO: para manter cada
+// pessoa numa pasta só. Os leads antigos estão todos arquivados por telefone, e
+// o telefone continua sendo o que o painel mostra, o que abre a conversa e o que
+// o vendedor usa para ligar. Traduzir é o que impede a mesma pessoa de existir
+// duas vezes.
 //
-// Telefone brasileiro com DDI tem 12 ou 13 dígitos. 14 ou mais é LID.
-// LID -> telefone, pelo histórico do próprio Evolution. O mesmo contato que
-// hoje chega sem `remoteJidAlt` quase sempre JÁ CHEGOU com ele antes: nas três
-// conversas afetadas, as mensagens antigas traziam o telefone e as recentes
-// não. Então o mapa existe, só não vem na mensagem — e uma consulta resolve.
+// Telefone brasileiro com DDI tem 12 ou 13 dígitos. 14 ou mais é código.
+//
+// Este Map é só o atalho da instância em execução; a memória que importa está
+// na tabela `lid_telefone`. Era só o Map antes, e por isso a tradução morria em
+// cada deploy e a mesma pessoa resolvia numa hora e não resolvia na outra.
+//
+// (Histórico, para não repetir: durante dois dias o código mandou resposta para
+// o código COMO SE FOSSE TELEFONE — 24 respostas sumiram no vazio enquanto a
+// pessoa conversava com a vendedora. Falhar em silêncio foi o pior aspecto.
+// Endereçar como `<código>@lid` entrega; está testado em `destinoWpp`.)
 const lidParaFone = new Map();
+
+// Guarda o par quando ele aparece. Chamada em TODA mensagem que traz os dois
+// identificadores juntos — 3 de 4 trazem —, então a tradução é aprendida de
+// graça, no caminho normal, e não só quando alguém precisa dela.
+async function aprenderLid(lid, phone) {
+  const l = String(lid || "").replace(/\D/g, "");
+  const p = String(phone || "").replace(/\D/g, "");
+  if (!l || !p || l.length < 14 || p.length < 10 || p.length > 13) return;
+  if (lidParaFone.get(l) === p) return;   // já sabido nesta instância
+  lidParaFone.set(l, p);
+  await db.query(
+    `INSERT INTO lid_telefone (lid, phone) VALUES ($1, $2)
+     ON CONFLICT (lid) DO UPDATE SET phone = $2`,
+    [l, p]
+  ).catch(err => console.error("[LID] Falha ao guardar o par:", err.message));
+}
 
 async function resolverLid(lid) {
   const limpo = String(lid || "").replace(/\D/g, "");
   if (!limpo) return null;
   if (lidParaFone.has(limpo)) return lidParaFone.get(limpo);
+
+  // Primeiro o que já foi aprendido antes. Isto é o que torna a pasta de cada
+  // pessoa estável: sem consultar o Evolution, sem depender do que a amostra
+  // dele devolve hoje, e sobrevivendo a deploy.
+  const salvo = await db.query(`SELECT phone FROM lid_telefone WHERE lid = $1`, [limpo])
+    .catch(() => ({ rows: [] }));
+  if (salvo.rows.length) {
+    const p = salvo.rows[0].phone;
+    lidParaFone.set(limpo, p);
+    console.log("[LID] Resolvido pelo que já foi aprendido:", limpo, "->", p);
+    return p;
+  }
+
   try {
     const r = await axios.post(
       `${EVOLUTION_URL}/chat/findMessages/${EVOLUTION_INSTANCE}`,
