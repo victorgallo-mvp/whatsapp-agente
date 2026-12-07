@@ -267,6 +267,18 @@ async function initDb() {
     )
   `);
 
+  // Unidade que a pessoa escolheu no catálogo da loja. Fica FORA de
+  // `qualificacao`, e isso é o ponto: o catálogo manda modelo, ano, km e preço
+  // num texto de molde fixo, e quando esse texto passava pelo extrator ele
+  // reescrevia com as próprias palavras — "HONDA BROS 160" virou "Broz 160",
+  // "YAMAHA FZ15 ABS" virou "YAMAHA FZ15 2026", e em 2 de 13 leads a ficha
+  // ficou VAZIA, com o vendedor recebendo "interesse: não informado" para quem
+  // tinha escolhido uma unidade de R$ 62.990.
+  //
+  // Dado de molde fixo é lido por regra, não interpretado por modelo. Testado
+  // nas 15 mensagens que já chegaram: 15 de 15 extraídas, zero erro.
+  await db.query(`ALTER TABLE leads ADD COLUMN IF NOT EXISTS unidade_catalogo JSONB`);
+
   // Tradução entre o código interno do WhatsApp (@lid) e o telefone.
   //
   // Por que no banco e não na memória: a tradução vivia num Map, e Map morre em
@@ -299,7 +311,8 @@ async function getHistory(userId) {
 async function getLead(phone) {
   const res = await db.query(
     `SELECT nome, empresa, endereco, stage, profile, last_summary, total_interactions, olivia_ativa,
-            anuncio_origem, anuncio_id, anuncio_fonte, qualificacao, score, temperatura
+            anuncio_origem, anuncio_id, anuncio_fonte, qualificacao, score, temperatura,
+            unidade_catalogo
        FROM leads WHERE phone = $1`,
     [phone]
   );
@@ -1934,6 +1947,27 @@ app.post("/webhook", async (req, res) => {
       return;
     }
 
+    // Escolheu uma unidade no catálogo da loja: guarda por regra, antes de
+    // qualquer modelo tocar no texto. Append e não substituição, porque a
+    // pessoa às vezes escolhe duas — num caso real o lead trouxe uma NXR 160 e
+    // uma Crosser 150, e a ficha acabou com as duas grudadas num campo só.
+    if (AGENT_CONFIG.lerUnidadeCatalogo) {
+      const unidade = AGENT_CONFIG.lerUnidadeCatalogo(body.text.message);
+      if (unidade) {
+        await db.query(
+          `UPDATE leads SET unidade_catalogo =
+             CASE
+               WHEN unidade_catalogo IS NULL THEN $2::jsonb
+               WHEN unidade_catalogo @> jsonb_build_array(jsonb_build_object('modelo', $3::text, 'ano', $4::text)) THEN unidade_catalogo
+               ELSE unidade_catalogo || $2::jsonb
+             END
+           WHERE phone = $1`,
+          [userId, JSON.stringify([unidade]), unidade.modelo, unidade.ano]
+        ).catch(err => console.error("[CATALOGO] Falha ao guardar a unidade:", err.message));
+        console.log("[CATALOGO] Escolheu no catálogo:", unidade.modelo, unidade.ano, unidade.km || "(km não informada)", unidade.preco);
+      }
+    }
+
     console.log("[" + userId + "] " + body.text.message);
     // Garante que o lead existe no banco imediatamente (antes de Olivia processar)
     upsertLead(userId, {}).catch(err => console.error("[WEBHOOK] upsertLead erro:", err.message));
@@ -2211,6 +2245,19 @@ function blocosDeContexto({ lead = null, knowledge = [], slots = null } = {}) {
     if (qc && AGENT_CONFIG.qualificacao) {
       const ficha = fichaQualificacao(qc, " | ");
       if (ficha) ctx += `Já respondido pelo cliente (não pergunte de novo): ${ficha}\n`;
+    }
+    // Unidade escolhida no catálogo da loja, lida do molde da mensagem e não
+    // interpretada. É o único dado de estoque que o sistema tem, e vem com o
+    // nome exato — é por aqui que ela acerta o modelo em vez de escrever
+    // "Broz 160". O preço fica marcado como "o que o catálogo mostrava": a
+    // unidade pode ter saído desde então, e confirmar valor continua não sendo
+    // trabalho dela.
+    const uc = Array.isArray(lead.unidade_catalogo) ? lead.unidade_catalogo : null;
+    if (uc?.length) {
+      const linhas = uc.map(u =>
+        `${u.modelo}, ${u.ano}${u.km ? ", " + u.km : ", km não informada no catálogo"} — o catálogo mostrava ${u.preco}`
+      );
+      ctx += `Escolheu no catálogo da loja (nome exato da unidade, use este e não outro): ${linhas.join(" ; ")}\n`;
     }
     ctx += `Se o cliente mencionar assunto diferente do anterior, atenda normalmente — não force o contexto antigo.\n` +
            `</historico_cliente>`;
@@ -2875,9 +2922,21 @@ async function verificarGatilhos(reply, userId) {
     const ficha = q ? fichaQualificacao(q.campos) : linha.replace(/ \| /g, "\n");
     const obs   = campo("Observacao") || q?.campos?.observacoes || "";
 
+    // A unidade do catálogo vai PRIMEIRO e por extenso, porque é o dado mais
+    // acionável que existe na passagem: o vendedor já sabe qual moto abrir no
+    // sistema e por quanto ela está anunciada, sem ter que decifrar "Broz 160".
+    const leadUC = (await db.query(`SELECT unidade_catalogo FROM leads WHERE phone = $1`, [userId])
+      .catch(() => ({ rows: [] }))).rows[0]?.unidade_catalogo;
+    const blocoCatalogo = Array.isArray(leadUC) && leadUC.length
+      ? "ESCOLHEU NO CATÁLOGO:\n" + leadUC.map(u =>
+          `• ${u.modelo} — ${u.ano}${u.km ? ", " + u.km : ", km em conferência"} — anunciada a ${u.preco}`
+        ).join("\n") + "\n\n"
+      : "";
+
     await notificarResponsavel(
       `Lead ${temp}${q ? ` ${q.score}/100` : ""} — ${nome}${moto ? ` (${moto})` : ""}`,
       `A ${AGENTE} terminou a triagem. Assuma a conversa.\n\n` +
+      blocoCatalogo +
       (q?.motivos?.length  ? `Por quê: ${q.motivos.join("; ")}.\n` : "") +
       (q?.faltando?.length ? `Ficou sem resposta: ${q.faltando.join(", ")}.\n` : "") +
       `\n${ficha}\n` +

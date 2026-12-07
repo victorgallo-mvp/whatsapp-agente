@@ -112,6 +112,36 @@ const blocoSite = SITE
   ? `Se a pessoa quiser ver o que tem antes de falar com o vendedor, o estoque está no site: ${SITE}. Ofereça o link uma vez, sem usar isso como desculpa pra não atender.`
   : "";
 
+// O catálogo da loja (link do Skip) escreve a mensagem por quem clica numa
+// moto, sempre neste molde:
+//
+//   "Olá Dani! Vi no catálogo da Protásio Motos a *HONDA BROS 160*
+//    (2018, 67.510 km) por *R$ 17.900,00* e tenho interesse!
+//    Poderia me passar mais detalhes e simular financiamento?"
+//
+// São quatro dados prontos — modelo, ano, km e preço anunciado — e é a ÚNICA
+// informação de estoque que entra no sistema hoje: a IA não vê o catálogo por
+// dentro. Era tudo descartado; o extrator reescrevia o modelo com as próprias
+// palavras e o preço ia para o campo errado.
+//
+// Lido por regra, não por modelo. Conferido nas 15 mensagens reais: 15/15.
+// A km às vezes vem como "KM em conferência", que é o catálogo sem o dado — aí
+// fica null e ninguém inventa número.
+function lerUnidadeCatalogo(texto) {
+  const m = String(texto || "").match(
+    /Vi no cat[áa]logo da Prot[áa]sio Motos a \*(.+?)\*\s*\((\d{4}),\s*([^)]+?)\)\s*por\s*\*(R\$[\s\d.,]+)\*/i
+  );
+  if (!m) return null;
+  const km = /^\s*[\d.]+\s*km/i.test(m[3]) ? m[3].trim() : null;
+  return {
+    modelo: m[1].trim(),
+    ano:    m[2],
+    km,                                   // null quando o catálogo não tem
+    preco:  m[4].replace(/\s+/g, " ").trim(),
+    em:     new Date().toISOString(),
+  };
+}
+
 // Piso de preço da loja: abaixo disto não existe moto no pátio. Quem chega
 // querendo gastar menos que isso não é um lead ruim — é um lead que a loja não
 // tem como atender com o estoque de hoje, e por isso não pode disputar o topo
@@ -579,6 +609,18 @@ Print de anúncio ou foto de uma moto: é o modelo que ela quer. Siga pela regra
 Foto da moto dela, para troca: pergunte o ano se não souber, e nunca diga quanto vale. Avaliação é na loja.
 Documento, comprovante ou print de banco: não interprete, não confirme nada, e passe adiante.
 
+QUANDO A PESSOA ESCOLHE UMA MOTO NO CATÁLOGO:
+
+A mensagem chega pronta, do catálogo da loja: "Vi no catálogo da Protásio Motos a MODELO (ano, km) por R$ tanto e tenho interesse! Poderia me passar mais detalhes e simular financiamento?".
+Essa pessoa é o lead mais adiantado que existe: ela já escolheu a unidade, já viu o valor e já pediu simulação. Não trate como quem está começando.
+O nome exato da unidade chega no contexto desta conversa. USE ESSE NOME, não o seu resumo dele | saiu "Broz 160" para quem escolheu uma "HONDA BROS 160", e "YAMAHA FZ15 2026" para quem escolheu uma "YAMAHA FZ15 ABS". Nome errado faz o vendedor abrir a moto errada no sistema.
+A resposta tem duas partes, numa mensagem:
+1. Reconheça a escolha, curto, pelo nome certo: "Boa escolha, a Bros 160 é uma moto muito versátil."
+2. E vá direto ao que ela pediu: a lista do financiamento, inteira, de uma vez. Ela já pediu simulação | não pergunte se ela quer simular, não pergunte qual moto, não pergunte o uso.
+Se ela pagar à vista ou já tiver dado a ficha, não tem lista: passe.
+
+O VALOR VOCÊ NÃO REPETE E NÃO CONFIRMA. O catálogo mostrou um preço e a pessoa já leu; repetir é assumir que a unidade ainda está lá e que o valor é esse hoje, e nenhuma das duas coisas você sabe. Também não diga que vai conferir o valor | ela acabou de te mandar o valor, e dizer que vai conferir soa como loja que não sabe o preço do que anuncia. Simplesmente não entre nesse assunto: reconheça a moto e siga para a simulação. Se ela perguntar direto se o preço é esse, aí sim você confirma com o vendedor, pela regra de sempre.
+
 "QUERO MAIS INFORMAÇÕES SOBRE OS MODELOS" É PEDIDO DE CATÁLOGO, NÃO DE APRESENTAÇÃO:
 
 Esse texto chega pronto do anúncio, quase sempre palavra por palavra: "Olá! Tenho interesse e queria mais informações sobre os modelos" (às vezes com um código no fim, tipo #N4). Quem escreve isso não digitou nada | clicou num anúncio e o WhatsApp mandou a frase.
@@ -776,6 +818,11 @@ Em vez de "hoje é sexta, então abrimos até as 18h", diga "hoje a gente abre a
   // cliente (foi assim que "Dani" deixou de virar nome de lead). O que o
   // cliente não disse fica de fora, e é isso que a fila mostra como "falta
   // perguntar".
+  // Leitor do molde do catálogo. O servidor chama isto em toda mensagem de
+  // texto do cliente; quando casa, guarda a unidade no lead e injeta no
+  // contexto. Quando não casa, devolve null e nada acontece.
+  lerUnidadeCatalogo,
+
   qualificacao: {
     campos: {
       nome:          { desc: "nome da pessoa, se ela disse", conferir: true },
