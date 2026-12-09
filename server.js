@@ -2077,6 +2077,37 @@ async function aprenderLid(lid, phone) {
      ON CONFLICT (lid) DO UPDATE SET phone = $2`,
     [l, p]
   ).catch(err => console.error("[LID] Falha ao guardar o par:", err.message));
+
+  // RESOLVE E TRADUZ: aprender o par também propaga a PROTEÇÃO de um
+  // identificador para o outro.
+  //
+  // Sem isto a lista de contatos conhecidos guarda a pessoa por um dos dois
+  // lados e a checagem pergunta pelo outro. Acontece porque o retrato de
+  // instalação só conhece o código de quem não está na agenda (o `findChats`
+  // não devolve telefone), e a mensagem ao vivo chega com os dois — então o
+  // lead nasce pelo telefone, que nunca entrou na lista.
+  //
+  // Medido na Protásio: 362 contatos conhecidos só por código, 18 deles já
+  // viraram lead por telefone e escaparam, e em 5 a IA chegou a conversar,
+  // uma delas por 12 mensagens. No Beto eram 2.434 em risco.
+  //
+  // Isto roda ANTES da checagem de contato conhecido, no mesmo webhook (ver a
+  // chamada no /webhook), então a primeira mensagem da pessoa já chega
+  // protegida. E conserta de forma permanente: a lista se completa sozinha
+  // conforme as pessoas escrevem, sem precisar rodar o retrato de novo.
+  const k = await db.query(
+    `SELECT phone, nome FROM contatos_conhecidos WHERE phone = $1 OR phone = $2`,
+    [l, p]
+  ).catch(() => ({ rows: [] }));
+  if (k.rows.length === 1) {
+    const falta = k.rows[0].phone === l ? p : l;
+    await db.query(
+      `INSERT INTO contatos_conhecidos (phone, nome, origem) VALUES ($1, $2, 'traducao_lid')
+       ON CONFLICT (phone) DO NOTHING`,
+      [falta, k.rows[0].nome]
+    ).catch(err => console.error("[LID] Falha ao propagar a proteção:", err.message));
+    console.log("[LID] Proteção propagada:", k.rows[0].phone, "->", falta);
+  }
 }
 
 async function resolverLid(lid) {
