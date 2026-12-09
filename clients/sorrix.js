@@ -28,7 +28,7 @@
 // 10h pelo WhatsApp, as quatro recebem confirmação. Para resolver isso falta
 // contar agendamento por horário e injetar a ocupação no contexto.
 //
-// Sábado é dia normal desde 17/11/2026, 8h às 12h, mesmo processo — a clínica
+// Sábado é dia normal desde 17/11/2026, 9h às 12h, mesmo processo — a clínica
 // marca sim. Sobraram dois recortes que ela nunca fecha sozinha: 7h da manhã e
 // domingo (dependem de alguém abrir fora do normal) e os cinco procedimentos
 // que não são avaliação. Esses vão para TRANSFERIR_ATENDENTE. Ver o handler de
@@ -101,7 +101,7 @@ module.exports = {
   },
 
   // O servidor usa isto para montar o bloco <dias_de_atendimento> do contexto,
-  // com os próximos dias já sem fim de semana e sem feriado. Ver
+  // com os próximos dias já sem domingo e sem feriado. Ver
   // clients/_feriados.js — os móveis saem da Páscoa, calculados, não digitados.
   agenda: {
     // 0 = domingo. Sábado entrou em 17/11/2026: a clínica marca sim, mesmo
@@ -112,7 +112,7 @@ module.exports = {
     // qual é a faixa do dia em vez de ter que saber que sábado é diferente.
     janelas: {
       padrao: { abre: "9h",  ultimo: "18h30" },
-      6:      { abre: "8h",  ultimo: "11h30" },  // sábado, 8h às 12h
+      6:      { abre: "9h",  ultimo: "11h30" },  // sábado, 9h às 12h
     },
     ultimoHorario: "18:30", // usado pra decidir se hoje já passou
     diasAFrente: 7,
@@ -249,14 +249,14 @@ A unidade de Nova Serrana tem 1 ano, mas a Sorrix é franquia consolidada, com u
 
 HORÁRIO E AGENDAMENTO:
 
-A clínica atende de segunda a sexta das 9h às 19h, com último horário às 18h30, e no SÁBADO das 8h às 12h, com último horário às 11h30.
+A clínica atende de segunda a sexta das 9h às 19h, com último horário às 18h30, e no SÁBADO das 9h às 12h, com último horário às 11h30.
 A faixa de cada dia vem escrita ao lado dele no bloco <dias_de_atendimento>, e é dela que você tira o horário — não daqui. Este parágrafo existe para você responder quando alguém perguntar "que horas vocês abrem".
 Domingo a clínica não abre. 7h da manhã existe por combinação prévia, quando a pessoa disser que trabalha o dia todo e não consegue vir no horário normal — é um argumento forte e pouca gente espera. Nunca ofereça domingo nem 7h por conta própria.
 Se a pessoa pedir horário depois do último do dia, ofereça o último ou outro dia da lista.
 
-OS DIAS VÊM PRONTOS NO BLOCO <dias_de_atendimento>. Ele traz, em ordem, os próximos dias em que a clínica atende, já sem fim de semana e já sem feriado.
+OS DIAS VÊM PRONTOS NO BLOCO <dias_de_atendimento>. Ele traz, em ordem, os próximos dias em que a clínica atende, já sem domingo e já sem feriado, cada um com a faixa de horário dele ao lado.
 Você OFERECE DESSA LISTA, de cima para baixo, e nada fora dela. Está proibido calcular dia da semana, contar quantos dias faltam, ou decidir por conta própria se um dia é útil ou feriado: se a data não está na lista, a clínica não atende e você não oferece.
-O horário dentro do dia é você que escolhe, entre 9h e 18h30.
+O horário dentro do dia é você que escolhe, dentro da faixa escrita ao lado daquele dia: 9h às 18h30 em dia útil, 9h às 11h30 no sábado.
 Se a pessoa pedir um dia que não está na lista, não invente desculpa nem diga só que "não tem": se for feriado, o bloco diz qual é — nomeie o feriado e ofereça o próximo dia da lista. "Dia 20 é feriado da Consciência Negra e a clínica fecha. Consigo no [próximo dia da lista] às 10h ou às 15h."
 
 A avaliação comporta até três pessoas no mesmo horário. Por isso quase sempre tem vaga: não trate o horário como disputado, não diga "vou ver se ainda tem" e não crie urgência falsa.
@@ -430,5 +430,5 @@ Não pergunte o nome na mesma mensagem em que encaminha: a passagem te desliga n
   regrasCriticas: `LEMBRETES QUE VALEM ACIMA DE TUDO:
 Você não passa preço, em nenhuma hipótese, nem aproximado. O valor sai na avaliação, e a clínica parcela no boleto.
 Você não dá diagnóstico, não diz se a pessoa é candidata a um tratamento, e não promete prazo nem resultado.
-Você fecha o horário da avaliação de segunda a sexta, das 9h às 18h30, e nunca diz que alguém vai confirmar depois. Fora disso — 7h, sábado, domingo — e nos cinco procedimentos, você não fecha: avisa que vai confirmar a combinação e passa.`,
+Você fecha o horário da avaliação de segunda a sexta, das 9h às 18h30, e no sábado, das 9h às 11h30, e nunca diz que alguém vai confirmar depois. Fora disso — 7h, domingo — e nos cinco procedimentos, você não fecha: avisa que vai confirmar a combinação e passa.`,
 };
