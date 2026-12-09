@@ -1324,7 +1324,22 @@ async function processarMensagensPendentes(userId) {
       console.log("[CALENDAR] Slots injetados:", slots.map(s => s.data + " " + s.horarios.join("/")).join(" | "));
     }
 
-    const blocos  = promptEmBlocos(AGENT_CONFIG.instructions, { lead, knowledge, slots });
+    // Estoque: procura o que a pessoa acabou de pedir. Se a mensagem atual não
+    // nomeia moto, cai na que já se sabe da ficha — é o caso de "e quanto
+    // custa?" duas mensagens depois de "quero uma XRE".
+    let estoque = null;
+    if (AGENT_CONFIG.buscarNoEstoque && estoqueCache.motos.length) {
+      estoque = AGENT_CONFIG.buscarNoEstoque(mensagemAtual, estoqueCache.motos);
+      if (!estoque && lead?.qualificacao?.campos?.modelo) {
+        estoque = AGENT_CONFIG.buscarNoEstoque(lead.qualificacao.campos.modelo, estoqueCache.motos);
+      }
+      if (estoque) {
+        console.log("[ESTOQUE] \"" + estoque.termo + "\" ->",
+          estoque.naoTem ? "não tem" : estoque.unidades.length + " unidade(s)" + (estoque.exato === false ? " (ALTERNATIVA, pediu " + estoque.pediu + ")" : ""));
+      }
+    }
+
+    const blocos  = promptEmBlocos(AGENT_CONFIG.instructions, { lead, knowledge, slots, estoque });
     const sistema = blocos.map(b => b.text).join("");   // conferirPrecos precisa do texto
     const { texto: reply } = await gerarRespostaValidada({
       model:      "claude-sonnet-4-6",
@@ -2090,6 +2105,38 @@ async function resolverLid(lid) {
   }
 }
 
+// ─── ESTOQUE AO VIVO ────────────────────────────────────────────────────────
+// Guarda a lista inteira em memória e atualiza de hora em hora conforme o
+// cliente configurar. A conversa NUNCA chama a API: ela lê esta cópia.
+//
+// Dois motivos, e o segundo é o que importa. O primeiro é velocidade — não dá
+// para pendurar a resposta do cliente numa chamada externa. O segundo é que
+// falha de API não pode virar invenção: se a busca falhar, a cópia anterior
+// continua valendo, e se nunca houve cópia a IA simplesmente não recebe
+// estoque e volta ao "deixa que eu confiro", que é o comportamento de sempre.
+// Nunca o contrário: lista vazia não significa "a loja não tem".
+let estoqueCache = { motos: [], em: null, erro: null };
+
+async function atualizarEstoque() {
+  const cfg = AGENT_CONFIG.estoqueApi;
+  if (!cfg?.url || !cfg?.token) return;
+  try {
+    const r = await axios.get(cfg.url, {
+      headers: { Authorization: "Bearer " + cfg.token },
+      timeout: 20000,
+    });
+    const motos = r.data?.motos || [];
+    if (!Array.isArray(motos) || !motos.length) throw new Error("resposta sem motos");
+    estoqueCache = { motos, em: new Date(), erro: null };
+    const patio = motos.filter(m => m.tipo !== "0km").length;
+    console.log(`[ESTOQUE] ${motos.length} unidades (${patio} no pátio, ${motos.length - patio} por encomenda)`);
+  } catch (err) {
+    estoqueCache.erro = err.message;
+    console.error("[ESTOQUE] Falha ao buscar:", err.response?.status || err.message,
+                  estoqueCache.motos.length ? `| mantendo a cópia de ${estoqueCache.em?.toISOString()}` : "| sem cópia, a IA segue sem estoque");
+  }
+}
+
 // Pergunta ao Evolution se alguém respondeu este chat DO CELULAR depois de um
 // certo instante. É a única fonte confiável para isso: o nosso banco só conhece
 // o que o webhook entregou, e numa reconexão a resposta da atendente pode vir
@@ -2203,8 +2250,38 @@ function dataAtualStr() {
 // Claude usa cada bloco pelo que ele é, e antes tudo vinha num texto corrido
 // injetado como se fosse fala do cliente (role "user"), o que embaralhava
 // "verdade sobre o produto" com "o que o cliente disse".
-function blocosDeContexto({ lead = null, knowledge = [], slots = null } = {}) {
+function blocosDeContexto({ lead = null, knowledge = [], slots = null, estoque = null } = {}) {
   let ctx = "";
+
+  // O ESTOQUE DE VERDADE, quando a pessoa pediu uma moto. Separado em duas
+  // listas porque são duas promessas diferentes: 34 unidades estão no pátio e
+  // 53 são 0km por encomenda. Se isso virar uma coisa só, ela promete pronta
+  // entrega de meia centena de motos que a loja ainda vai buscar.
+  if (estoque) {
+    const reais = n => "R$ " + Number(n).toLocaleString("pt-BR");
+    const descreve = m => {
+      const partes = [`${m.marca} ${m.modelo} ${m.ano}`];
+      if (m.cor) partes.push(String(m.cor).toLowerCase());
+      if (m.tipo !== "0km" && m.km > 0) partes.push(Number(m.km).toLocaleString("pt-BR") + " km");
+      partes.push(m.preco > 0 ? reais(m.preco) : "valor não cadastrado, este você confere");
+      return partes.join(", ");
+    };
+    ctx += `\n\n<estoque_agora>\n`;
+    if (estoque.naoTem) {
+      ctx += `Procurei "${estoque.termo}" no estoque da loja e NÃO EXISTE nenhuma unidade assim, nem no pátio nem por encomenda.\n` +
+             `Diga que essa não tem, sem rodeio, e ofereça ajuda para escolher outra ou mande o catálogo. Não invente aproximação.\n`;
+    } else {
+      const patio = estoque.unidades.filter(m => m.tipo !== "0km");
+      const enc   = estoque.unidades.filter(m => m.tipo === "0km");
+      if (estoque.exato === false) {
+        ctx += `ATENÇÃO: a pessoa pediu ${estoque.pediu} e NÃO EXISTE assim no estoque. O que vem abaixo é ALTERNATIVA, não é o que ela pediu. Diga isso com clareza antes de oferecer | nunca apresente como se fosse a moto dela.\n`;
+      }
+      if (patio.length) ctx += `NO PÁTIO, pronta entrega (${patio.length}):\n` + patio.map(m => `  - ${descreve(m)}\n`).join("");
+      if (enc.length)   ctx += `0KM POR ENCOMENDA, não está no pátio (${enc.length}):\n` + enc.map(m => `  - ${descreve(m)}\n`).join("");
+      if (estoque.demais) ctx += `E mais ${estoque.demais} unidade(s) parecidas.\n`;
+    }
+    ctx += `</estoque_agora>`;
+  }
 
   if (knowledge.length > 0) {
     // Cada entrada em bloco próprio, identificada pela origem. Quando duas fichas
@@ -4437,6 +4514,17 @@ initDb().then(() => {
 
     setInterval(cobrarLeadsParados, 5 * 60 * 1000);
     console.log("Cobrança de lead parado ativa. Tetos (min):", JSON.stringify(TETOS));
+  }
+
+  // Estoque: uma busca no boot e depois no intervalo que o cliente pediu. Sem
+  // token configurado, nada disso roda e a IA segue sem estoque, como antes.
+  if (AGENT_CONFIG.estoqueApi?.url && AGENT_CONFIG.estoqueApi?.token) {
+    const min = AGENT_CONFIG.estoqueApi.intervaloMin || 120;
+    atualizarEstoque();
+    setInterval(atualizarEstoque, min * 60 * 1000);
+    console.log(`Estoque ao vivo ativo, atualizando a cada ${min} minutos.`);
+  } else {
+    console.log("Estoque ao vivo inativo (sem ESTOQUE_TOKEN) — a IA segue sem consultar disponibilidade.");
   }
 
   app.listen(PORT, () => console.log("Agente " + AGENT_CONFIG.name + " da " + AGENT_CONFIG.company + " rodando na porta " + PORT));

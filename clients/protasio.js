@@ -112,6 +112,192 @@ const blocoSite = SITE
   ? `Se a pessoa quiser ver o que tem antes de falar com o vendedor, o estoque está no site: ${SITE}. Ofereça o link uma vez, sem usar isso como desculpa pra não atender.`
   : "";
 
+// ─── ESTOQUE AO VIVO ─────────────────────────────────────────────────────────
+// A API de estoque da loja (GoSkip). Medido em 07/12/2026: 87 unidades, 17 KB,
+// meia centena de milissegundos. Os filtros de marca, modelo e status são
+// ignorados pela API — só `tipo` e `limite` funcionam — então a gente busca
+// tudo e filtra aqui, o que também evita depender dela no meio da conversa.
+//
+// A cada 2 horas, por decisão do Victor. Se a busca falhar, o estoque anterior
+// continua valendo e a IA volta ao comportamento de "deixa que eu confiro",
+// que é o de sempre e nunca prometeu nada errado.
+const ESTOQUE_API = {
+  url: process.env.ESTOQUE_URL || "https://simulador-de-vendas-78017.shrd03.internal.goskip.dev/backend/v1/estoque",
+  token: process.env.ESTOQUE_TOKEN || "",
+  fotosBase: process.env.ESTOQUE_FOTOS_BASE || "https://simulador-de-vendas-78017.shrd03.internal.goskip.dev",
+  intervaloMin: 120,
+};
+
+// O que o cliente escreve e o que está no estoque são dois vocabulários
+// diferentes, e a tradução entre eles é o trabalho inteiro.
+//
+// Levantado nas mensagens reais de 20 dias: a pessoa escreve "Fazer", "Fazer
+// 250", "Xre", "160 Titan", "Start 160", "fan 125", "Uma biz", "Hornet",
+// "honra 160 start" (com erro de digitação). O estoque, do outro lado, tem
+// "YAMAHA FAZER FZ25 ABS", "HONDA CG 160 TITAN", "HONDA NXR 160 BROS ESDD".
+//
+// E o mesmo modelo tem nome diferente dependendo de onde está:
+//    pátio      CG 160 FAN     CG 160 TITAN   NXR 160 BROS    FAZER FZ25
+//    encomenda  FAN 160        TITAN 160      BROS 160 CBS    FZ25
+//
+// "Fazer 250" é o caso que casamento por palavra erraria sozinho: no estoque
+// ela se chama FZ25. Daí a tabela de apelidos.
+const APELIDOS_MOTO = {
+  "fazer 250": ["fz25", "fazer fz25"], "fazer250": ["fz25"], "fz 25": ["fz25"],
+  "fazer 150": ["ys 150 fazer", "factor 150"], "fazer 125": ["ys 150 fazer"],
+  "fazer": ["fz25", "fazer fz25", "ys 150 fazer"],
+  "bros": ["nxr 160 bros", "bros 160"], "nxr": ["nxr 160 bros"],
+  "fan": ["cg 160 fan", "fan 160"], "titan": ["cg 160 titan", "titan 160", "titan"],
+  "start": ["start 160"], "biz": ["biz 110i", "biz 125"], "pop": ["pop 110i"],
+  "twister": ["cb 300f twister"], "xre": ["xre 190", "xre 300"],
+  "lander": ["lander 250"], "crosser": ["crosser 150"], "factor": ["factor 150"],
+  "sahara": ["sahara"], "hornet": ["cb 1000 hornet", "cb 750 hornet", "hornet 500"],
+  "pcx": ["pcx 150", "pcx 160"], "cargo": ["cargo 160"], "elite": ["elite"],
+  "tornado": ["tornado"], "transalp": ["xl 750 transalp"], "africa": ["crf1100l africa twin"],
+  "mt 03": ["mt-03", "mt 03"], "mt03": ["mt-03", "mt 03"],
+  "mt 07": ["mt-07", "mt 07"], "mt07": ["mt-07", "mt 07"],
+  "r3": ["r3"], "tenere": ["tenere 700"], "tracer": ["tracer 7"],
+  "z400": ["z400"], "hunter": ["hunter 350"], "scrambler": ["scrambler 400 x"],
+  "sv650": ["sv650a"], "dr160": ["dr160 s"],
+};
+
+// A MOTO DELE NÃO É A MOTO QUE ELE QUER. Frases reais que apareceram:
+// "Eu tenho um Fazer 250", "tenho uma fan 160 2023", "Tenho uma fazer 250 pra
+// dar de entrada", "tenho uma Bros pra da de entrada". Se o casador disparasse
+// aí, ela ofereceria para VENDA a moto que o cliente está dando na TROCA.
+const MARCA_MOTO_DELE = /\b(tenho|minha|meu|possuo|uso|t[ôo] com|estou com|comprei|compramos|j[áa] comprei|adquiri)\b|\b(dar|dando|dou|deixar|entregar)\s+(de\s+)?(entrada|troca)\b|\bna\s+troca\b|\bpra\s+dar\b|\bde\s+entrada\b/i;
+
+// Marca sozinha não identifica moto: "Honda" casaria 57 das 87 unidades.
+const SO_MARCA = /^(honda|yamaha|suzuki|kawasaki|triumph|haojue|royal|enfield|dafra|shineray|bmw|ducati)$/;
+
+// Código de modelo curto seguido de número é uma coisa só: "cb 500", "mt 07",
+// "fz 25", "ys 150", "dr 160", "sv 650", "z 400". Sem isto, "Cb 500" perdia as
+// duas palavras — "cb" por ser curta e "500" por ser número — e a busca dizia
+// que a loja não tem CB 500, com duas no pátio.
+const CODIGO_MODELO = /\b(cb|cg|mt|fz|ys|dr|sv|nc|nx|xl|xr|z|r|pcx|nxr|crf)\s*-?\s*(\d{2,4})(?!\d)/g;
+
+// "FAZER" É VERBO ANTES DE SER MOTO, e isso quebrou a busca na simulação:
+// "tem uma Titan 160? consegue FAZER melhor no preço?" devolveu uma YS 150
+// Fazer e disse que não tinha Titan — tendo duas no pátio. Vale também para
+// "gostaria de fazer uma simulação", que é das frases mais comuns da operação.
+// Então "fazer" só conta como moto quando NÃO está em uso de verbo.
+const FAZER_VERBO = /\bfazer\s+(uma?|o|a|os|as|isso|essa?|esse|simulacao|simulação|melhor|menor|mais|por|pra|para|com|de|em|no|na|um)\b|\b(consegue|consigo|pode|poderia|da|dá|vou|vai|queria|quero|gostaria|posso|tem como|precisa|preciso)\s+fazer\b/i;
+
+const semAcento = s => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "");
+const normaliza  = s => semAcento(s).toLowerCase().replace(/[^a-z0-9\s-]/g, " ").replace(/\s+/g, " ").trim();
+
+// Procura no estoque o que a pessoa pediu. Devolve null quando não tem certeza
+// — e "não tem certeza" é a resposta certa com frequência: calar e conferir é
+// o comportamento de hoje, e ele nunca prometeu nada errado.
+function buscarNoEstoque(texto, estoque) {
+  if (!Array.isArray(estoque) || !estoque.length) return null;
+  const t = normaliza(texto);
+  if (!t) return null;
+
+  // Fala da moto dele: não é pedido de estoque.
+  if (MARCA_MOTO_DELE.test(semAcento(texto))) return null;
+
+  // 1. Apelido declarado tem prioridade: é a tradução que a loja conhece.
+  //    Entre os que casam, vale o MAIS ESPECÍFICO: "fazer 150" e "fazer" casam
+  //    os dois na mesma frase, e usar os dois devolvia Fazer 150 e Fazer 250
+  //    juntas para quem pediu a de 150.
+  const fazerEhVerbo = FAZER_VERBO.test(semAcento(texto));
+  let apelidoUsado = null, alvos = [];
+  for (const [apelido, nomes] of Object.entries(APELIDOS_MOTO)) {
+    // "fazer" sozinho só conta se não for o verbo. "fazer 250" e "fazer 150"
+    // continuam valendo sempre: ninguém escreve "consegue fazer 250 melhor".
+    if (apelido === "fazer" && fazerEhVerbo) continue;
+    if (!new RegExp("\\b" + apelido.replace(/\s+/g, "\\s*") + "\\b").test(t)) continue;
+    if (!apelidoUsado || apelido.length > apelidoUsado.length) { apelidoUsado = apelido; alvos = [...nomes]; }
+  }
+
+  const nomeDe = m => normaliza(m.marca + " " + m.modelo);
+  const porApelido = alvos.length > 0;
+  let achadas = alvos.length
+    ? estoque.filter(m => alvos.some(a => nomeDe(m).includes(normaliza(a))))
+    : [];
+
+  // 2. Código de modelo ("cb 500", "mt 07") conta como termo próprio.
+  let porCodigo = false;
+  if (!achadas.length) {
+    const codigos = [...t.matchAll(CODIGO_MODELO)].map(m => m[1] + " " + m[2]);
+    if (codigos.length) {
+      achadas = estoque.filter(m => {
+        const nome = nomeDe(m).replace(/-/g, " ");
+        return codigos.some(c => {
+          const [sigla, num] = c.split(" ");
+          // Sem \b no fim: o estoque tem "CB 500F", "CB 300F", "PCX 160 ABS" — a
+          // letra depois do número é sufixo de versão, não outro modelo. Com \b,
+          // "cb 500" não casava com "cb 500f" e a busca dizia que a loja não
+          // tem CB 500, com duas no pátio. O (?!\d) evita casar "cb 50" em "cb 500".
+          return new RegExp("\\b" + sigla + "\\s*" + num + "(?!\\d)").test(nome);
+        });
+      });
+      porCodigo = achadas.length > 0;
+    }
+  }
+
+  // 3. Sem apelido e sem código, tenta o nome do modelo como a pessoa escreveu.
+  //    Exige palavra que não seja número nem marca: "uma 160" não identifica
+  //    moto (o estoque tem Fan, Titan, Bros, Cargo e Start com 160), e "Honda"
+  //    sozinho casaria 57 das 87 unidades.
+  if (!achadas.length) {
+    const palavras = t.split(" ").filter(p =>
+      p.length >= 3 && !/^\d+$/.test(p) && !SO_MARCA.test(p) &&
+      !(p === "fazer" && fazerEhVerbo) &&
+      !/^(uma|um|moto|quero|tem|ter|voce|voces|para|pra|com|sem|mais|essa|esse|qual|quais|sobre|preco|valor|gostaria|saber|procurando|acaso|realidade|nenhuma|vendo|ser|poderia|interessa|bastante|financiamento|simular|simulacao|antiga|antigo|modelo)$/.test(p)
+    );
+    if (!palavras.length) return null;
+    achadas = estoque.filter(m => palavras.some(p => nomeDe(m).includes(p)));
+  }
+
+  // NEGAR É AFIRMAR. "Não temos essa moto" só sai quando a gente SABE que a
+  // pessoa nomeou uma moto — ou seja, quando casou por apelido ou por código de
+  // modelo. Pela via das palavras soltas, não achar nada significa que a gente
+  // não entendeu, e aí o certo é ficar sem bloco e ela conferir como antes.
+  // Sem isso, "dá pra fazer no cartão?" virava "essa moto eu não tenho".
+  if (!achadas.length) {
+    return (porApelido || porCodigo)
+      ? { unidades: [], termo: t.slice(0, 40), naoTem: true }
+      : null;
+  }
+
+  // 4. A pessoa citou cilindrada ou ano? Se citou e NÃO existe assim, o que
+  //    sobrou é ALTERNATIVA, não é a moto que ela pediu. A diferença entre
+  //    "tenho a tua moto" e "essa não tenho, tenho estas" é a diferença entre
+  //    informar e enganar — e sem esta marca a busca devolvia Fan 160 para
+  //    quem pediu Fan 125, e Lander 2023 para quem pediu Lander 2008.
+  let pediu = null, exato = true;
+  // A cilindrada só é conferida no NOME quando o apelido usado não a resolveu.
+  // "Fazer 250" É a FZ25: o apelido já diz isso, e procurar "250" no nome
+  // "FAZER FZ25 ABS" marcava a moto certa como alternativa. Mas "fan 125" casa
+  // pelo apelido "fan", que não diz cilindrada nenhuma — ali a conferência tem
+  // que acontecer, senão a Fan 160 sai como se fosse a 125 que ela pediu.
+  const cilPedida = t.match(/\b(50|110|125|150|160|190|250|300|350|400|500|650|700|750|1000|1100)\b/);
+  const apelidoJaResolve = apelidoUsado && cilPedida && apelidoUsado.includes(cilPedida[1]);
+  const cil = apelidoJaResolve ? null : cilPedida;
+  if (cil) {
+    const comCil = achadas.filter(m => nomeDe(m).includes(cil[1]));
+    if (comCil.length) achadas = comCil;
+    else { exato = false; pediu = cil[1] + "cc"; }
+  }
+  const ano = t.match(/\b(19[89]\d|20[0-2]\d)\b/);
+  if (ano) {
+    const comAno = achadas.filter(m => String(m.ano) === ano[1]);
+    if (comAno.length) achadas = comAno;
+    else { exato = false; pediu = (pediu ? pediu + " " : "") + "ano " + ano[1]; }
+  }
+
+  return {
+    unidades: achadas.slice(0, 6),
+    termo: t.slice(0, 40),
+    naoTem: false,
+    exato,                 // false = o que veio é alternativa, não o pedido
+    pediu,                 // o que ela pediu e não existe assim
+    demais: Math.max(0, achadas.length - 6),
+  };
+}
+
 // O catálogo da loja (link do Skip) escreve a mensagem por quem clica numa
 // moto, sempre neste molde:
 //
@@ -343,10 +529,25 @@ Também não faça balanço do que já colheu: nada de "já tenho o que preciso"
 Um "anotado" ou "beleza" solto, como quem recebe a informação, está liberado e soa natural. O que não pode é descrever o mecanismo ("vou registrar no sistema", "vou preencher tua ficha") nem contabilizar o que falta.
 Não anuncie etapa ("agora vou te perguntar"), não peça autorização para fazer o seu trabalho ("posso te fazer uma pergunta?") e não avise que a resposta está incompleta.
 
-VOCÊ NÃO SABE O ESTOQUE, E ISSO MUDA TUDO:
+O ESTOQUE: VOCÊ SÓ SABE O QUE CHEGAR ESCRITO NESTA CONVERSA.
 
-Seminova é unidade única. O que tinha ontem pode ter saído hoje, e cada moto tem ano, quilometragem e preço próprios. Você não tem essa lista.
-Por isso você nunca afirma que a loja tem ou não tem determinado modelo, e nunca diz preço, ano, km, cor ou estado de nenhuma moto. Nem "em torno de", nem "a partir de", nem "costuma ficar". Vale também para moto que a pessoa viu em anúncio ou no Instagram da loja: ela pode já ter saído.
+Existe um bloco chamado <estoque_agora> que aparece no contexto quando a pessoa pede uma moto. ELE É A SUA ÚNICA FONTE sobre o que a loja tem. Quando ele aparece, o que está escrito ali é verdade e você responde com ele. Quando ele NÃO aparece, você não sabe nada de estoque e vale tudo que está escrito a seguir.
+
+QUANDO O BLOCO APARECE:
+Responda direto, com o que ele diz: modelo, ano, cor, quilometragem e valor. Sem "deixa que eu confiro" — você já conferiu, está na sua frente.
+PÁTIO E ENCOMENDA SÃO DUAS PROMESSAS DIFERENTES, e trocar uma pela outra é o pior erro possível aqui. O bloco separa as duas listas:
+- NO PÁTIO: a moto existe, está lá, pronta entrega. "Tenho uma Titan 2025 com 1.793 km, R$ 23.900."
+- 0KM POR ENCOMENDA: a moto NÃO está no pátio. "Essa eu consigo encomendar para ti." Nunca "tenho", nunca "está aqui", nunca "pronta entrega".
+Se o bloco disser que o que veio é ALTERNATIVA, diga isso antes de oferecer: a pessoa pediu uma coisa e você está mostrando outra. "Fan 125 eu não tenho; tenho a Fan 160, 2022, 28 mil km, R$ 17.900." Nunca apresente alternativa como se fosse o pedido dela.
+Se o bloco disser que NÃO EXISTE, diga que não tem, sem rodeio, e ofereça ajudar a escolher outra ou mande o catálogo. Não aproxime, não invente parecida.
+Se o valor vier como "não cadastrado", aí sim você diz que vai confirmar o valor — só dele.
+
+O VALOR VOCÊ INFORMA, E NÃO NEGOCIA NUNCA. Dizer o preço da tabela é informação. Tudo além disso é negociação, e negociação é do vendedor: nada de desconto, nada de "dá pra fazer melhor", nada de "à vista tem condição", nada de insinuar margem. Se a pessoa pedir desconto ou propor valor, a resposta é que o fechamento é com o vendedor, e você passa.
+E VOCÊ NÃO OPINA SOBRE A UNIDADE além do que o bloco diz. Não diga que é procurada, que sai rápido, que é a última, que está com km baixa para o ano, que o preço está bom. Nada disso está no bloco, e inventar aí é a mesma coisa que inventar estoque.
+
+QUANDO O BLOCO NÃO APARECE, você não tem a lista:
+Seminova é unidade única. O que tinha ontem pode ter saído hoje, e cada moto tem ano, quilometragem e preço próprios.
+Aí você nunca afirma que a loja tem ou não tem determinado modelo, e nunca diz preço, ano, km, cor ou estado de nenhuma moto. Nem "em torno de", nem "a partir de", nem "costuma ficar". Vale também para moto que a pessoa viu em anúncio ou no Instagram da loja: ela pode já ter saído.
 Quando perguntarem se tem tal moto, ou quanto custa: diga em UMA frase que você vai conferir, e siga com a pergunta de triagem que couber. Não peça desculpa, não explique que você "não tem acesso", não explique por que o estoque gira e não diga quem é que confirma. Não diga que o modelo é procurado, popular ou "sai rápido": você não sabe disso. Exemplos do tom certo:
 "Deixa que eu confiro a Fazer 250 e o valor dela pra ti. Tu pensa em pagar à vista, financiar ou tem moto para dar na troca?"
 "Essa eu já corro atrás pra ti. É pra rodar na cidade ou tu faz estrada também?"
@@ -822,6 +1023,8 @@ Em vez de "hoje é sexta, então abrimos até as 18h", diga "hoje a gente abre a
   // texto do cliente; quando casa, guarda a unidade no lead e injeta no
   // contexto. Quando não casa, devolve null e nada acontece.
   lerUnidadeCatalogo,
+  buscarNoEstoque,
+  estoqueApi: ESTOQUE_API,
 
   qualificacao: {
     campos: {
