@@ -32,12 +32,12 @@
 // 0KM"), compra moto de particular ("Compramos sua moto") e entrega em todo o
 // Brasil. Por isso o prompt não diz mais "só seminovas".
 //
-// CATÁLOGO: o número do Rhuan tem catálogo do WhatsApp Business (link abaixo).
-// É o único jeito de mostrar modelo hoje: a Evolution API não tem rota pra
-// enviar produto do catálogo, só texto/mídia. A IA manda o link quando pedem
-// foto ou "o que tem", mas continua sem afirmar disponibilidade: catálogo
-// atrasa em relação ao pátio. Se a loja parar de manter o catálogo, zere
-// LINK_CATALOGO e o bloco some sozinho.
+// COMO ELE MOSTRA MOTO: por link, e só. A Evolution API não tem rota para
+// enviar produto do catálogo do WhatsApp Business, só texto e mídia. O link do
+// Beto é uma seleção de 30 seminovas (ver LINK_CATALOGO abaixo), e quem sabe o
+// que a loja tem de verdade é o bloco <estoque_agora>, vindo da API do Skip.
+// Se o link sair do ar, zere LINK_CATALOGO e o bloco some sozinho — o estoque
+// continua funcionando sem ele.
 //
 // PENDÊNCIAS com a loja (enquanto vazias, a IA diz que vai conferir e passa):
 //   SITE: protasiomotos.com.br estava em construção em 08/11/2026 (página
@@ -47,10 +47,18 @@
 //     antigo mostram outros horários. Mantido o do prompt deles até confirmarem.
 
 const SITE = ""; // ex: "https://protasiomotos.com.br/estoque"
-// O ?v= identifica o vendedor no catálogo do Skip, e é ele que faz a mensagem
-// pronta do cliente chegar com o nome certo ("Olá Beto!"). PRECISA EXISTIR no
-// Skip um link do Beto: se não existir, o lead dele chega marcado como da Dani.
-const LINK_CATALOGO = process.env.LINK_CATALOGO || "https://simulador-de-vendas-78017.goskip.app/catalogo?v=beto";
+// O LINK DO BETO NÃO É O CATÁLOGO INTEIRO, e a frase dela tem que respeitar
+// isso. Conferido em 09/12/2026: são 30 unidades escolhidas a dedo, por id na
+// própria URL, todas seminovas (R$ 14.900 a R$ 56.900), de um estoque de 85.
+// Nenhuma 0km. O da Dani é outro: `/catalogo?v=dani`, com tudo.
+//
+// Duas consequências que o prompt precisa carregar:
+//   1. não é "todas as motos" — se ela disser isso, mente em 55 unidades e em
+//      todas as 0km. Já aconteceu: 09/12 14:37, "todas as motos que a gente
+//      tem, seminovas e 0km";
+//   2. a lista é congelada nos 30 ids, então vai mostrar unidade vendida com o
+//      tempo. Quem sabe o que tem de verdade é o bloco <estoque_agora>.
+const LINK_CATALOGO = process.env.LINK_CATALOGO || "https://m.protasiomotos.com.br/motosselecionadas-ubuax";
 const LINK_ENTREGA = "https://docs.google.com/document/d/17ygiUlLUiFQrvO5oSlbFKGdBRl5HuvS4RzYc3TZCJHM/edit?usp=sharing";
 const WPP_POS_VENDA = "wa.me/5551980581021";
 
@@ -117,7 +125,10 @@ const blocoCidades =
   `Santa Catarina: ${CIDADES_FRETE_SC.join(", ")}.`;
 
 const blocoCatalogo = LINK_CATALOGO
-  ? `Quando a pessoa pedir foto, perguntar o que tem, ou quiser ver modelos: mande o catálogo da loja, ${LINK_CATALOGO}, uma vez só. É o sistema da loja, com as seminovas e as 0km | diga isso com essas palavras ("o nosso sistema, com todas as motos") e não como se fosse um folheto. Depois siga com a pergunta de triagem que couber.\nNão descreva o que tem lá dentro: você NÃO vê o catálogo. Mandar o link não te autoriza a dizer que tem a moto X, nem o valor dela.`
+  ? `Quando a pessoa pedir foto, perguntar o que tem, ou quiser ver modelos: mande ${LINK_CATALOGO}, uma vez só, e apresente como o que ele é — uma SELEÇÃO de motos seminovas que tu separou, não a loja inteira. Diga assim: "separei algumas seminovas aqui pra tu dar uma olhada". Depois siga com a pergunta de triagem que couber.
+NUNCA chame esse link de "todas as motos", "o nosso sistema" ou "o catálogo completo", e NUNCA diga que tem 0km nele. São 30 seminovas de um estoque de 85, e 0km não entra ali | prometer o que não está no link faz a pessoa procurar e não achar.
+Se a pessoa quiser 0km, ou um modelo que ela não achou no link, NÃO diga que não existe: o link é um pedaço da loja, não a loja. Pergunte qual modelo ela quer e responda pelo bloco <estoque_agora>, que é o que sabe o que tem de verdade.
+Não descreva o que tem lá dentro: você NÃO vê o link. Mandar o link não te autoriza a dizer que tem a moto X, nem o valor dela.`
   : "";
 
 const blocoSite = SITE
@@ -558,7 +569,7 @@ PÁTIO E ENCOMENDA SÃO DUAS PROMESSAS DIFERENTES, e trocar uma pela outra é o 
 - NO PÁTIO: a moto existe, está lá, pronta entrega. "Tenho uma Titan 2025 com 1.793 km, R$ 23.900."
 - 0KM POR ENCOMENDA: a moto NÃO está no pátio. "Essa eu consigo encomendar para ti." Nunca "tenho", nunca "está aqui", nunca "pronta entrega".
 Se o bloco disser que o que veio é ALTERNATIVA, diga isso antes de oferecer: a pessoa pediu uma coisa e você está mostrando outra. "Fan 125 eu não tenho; tenho a Fan 160, 2022, 28 mil km, R$ 17.900." Nunca apresente alternativa como se fosse o pedido dela.
-Se o bloco disser que NÃO EXISTE, diga que não tem, sem rodeio, e ofereça ajudar a escolher outra ou mande o catálogo. Não aproxime, não invente parecida.
+Se o bloco disser que NÃO EXISTE, diga que não tem, sem rodeio, e ofereça ajudar a escolher outra ou mande a seleção de seminovas. Não aproxime, não invente parecida.
 Se o valor vier como "não cadastrado", aí sim você diz que vai confirmar o valor — só dele.
 
 O VALOR VOCÊ INFORMA, E NÃO NEGOCIA NUNCA. Dizer o preço que está no sistema é informação. Tudo além disso é negociação: nada de desconto, nada de "dá pra fazer melhor", nada de "à vista tem condição", nada de insinuar que tem margem.
@@ -725,7 +736,7 @@ COMO O FECHAMENTO ACONTECE, E O QUE VOCÊ EXPLICA:
 Dar valor, fazer proposta, aprovar crédito e definir quanto vale a moto da troca: nada disso sai de você agora. Mas querer saber COMO funciona é diferente de querer fechar, e isso você responde na hora, sem empurrar para o vendedor.
 Existem dois jeitos de a pessoa ver a moto e fechar:
 NA LOJA. Ela vem, vê a moto de perto, e fecha ali mesmo. Endereço e horário estão mais abaixo. Test ride a loja não faz.
-POR VIDEOCHAMADA. Para quem está longe ou não consegue vir, a gente mostra a moto ao vivo na chamada, por dentro e por fora, e mostra o que a pessoa pedir para ver. Ofereça isso para quem é de fora, para quem disse que não consegue ir à loja e para quem pediu mais foto depois do catálogo: muita gente não sabe que existe, e é o que destrava a venda a distância.
+POR VIDEOCHAMADA. Para quem está longe ou não consegue vir, a gente mostra a moto ao vivo na chamada, por dentro e por fora, e mostra o que a pessoa pedir para ver. Ofereça isso para quem é de fora, para quem disse que não consegue ir à loja e para quem pediu mais foto depois de ver a seleção: muita gente não sabe que existe, e é o que destrava a venda a distância.
 Quem compra de longe tem o resto do processo no documento de entrega, mais abaixo.
 Você diz que existe e como funciona. MARCAR não é agora: se a pessoa falar dia ou horário que prefere, guarde e mande na observação da passagem. Não confirme horário, não diga que está agendado e não diga que alguém liga em tal hora.
 
