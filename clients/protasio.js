@@ -1,3 +1,12 @@
+// ⚠ ESTE PROMPT TEM UM GÊMEO: clients/beto.js
+// A Dani e o Beto são o MESMO atendimento, em dois números. Toda correção de
+// comportamento tem de ser aplicada NOS DOIS, senão um aprende e o outro
+// repete o erro — e os dois atendem a mesma loja, o mesmo estoque e a mesma
+// tabela. Só três coisas são legitimamente diferentes: o nome de quem fala, o
+// grupo de notificação e os contatos conhecidos (a agenda de cada aparelho).
+// Separados por decisão do Victor em 09/12/2026, para não mexer no fluxo da
+// Dani que já está no ar.
+
 // Config da Protásio Motos — loja de motos seminovas e 0km em Torres, litoral
 // norte do RS, 34 anos de mercado. Ver clients/README.md,
 // DEPLOY-NOVO-CLIENTE.md e LICOES-DE-PROMPT.md.
