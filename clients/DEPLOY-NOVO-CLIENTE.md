@@ -179,6 +179,71 @@ justamente os leads que já atendia.
 (texto, áudio, imagem, documento) desliga a IA naquela conversa. Reativação é
 manual, pelo toggle do dashboard. Não precisa configurar, já é o comportamento.
 
+## LID: como o WhatsApp identifica as pessoas hoje
+
+Isto decide se as proteções funcionam ou não, e já custou uma instalação.
+Leia antes de parear qualquer número.
+
+O WhatsApp trocou o identificador. **Quem não está salvo na agenda do número
+chega como `@lid`** — um código interno de 12 a 15 dígitos, tipo
+`278142115668089` — e **só quem já está salvo chega com telefone**. Medido: 98%
+das mensagens de cliente da Protásio, 27 de 29 conversas na Sorrix, 2.451 de
+2.492 na instalação do Beto.
+
+O padrão do sistema são três coisas diferentes, e misturá-las é o erro:
+
+| | o que se usa |
+|---|---|
+| **chegada** | o código. Vem no `key.remoteJid`, e o telefone, quando vem, está em `key.remoteJidAlt` |
+| **pasta (chave do lead)** | o **telefone**, traduzido a partir do código |
+| **envio** | o **código**, endereçado como `<código>@lid` (ver `destinoWpp`) |
+
+Gravar pelo telefone é o que mantém cada pessoa num lead só: na Dani são 387
+leads, todos com telefone, sendo que 172 chegaram por código e foram
+traduzidos. Quem não tem telefone em nenhuma mensagem fica pelo código mesmo —
+343 casos na Dani — e funciona, só não dá para clicar no `wa.me` pelo painel.
+
+A tradução mora na tabela `lid_telefone` e é aprendida de graça: toda mensagem
+que traz os dois identificadores juntos grava o par (`aprenderLid`). Quando não
+está aprendido, `resolverLid` varre até 40 mensagens do histórico procurando um
+`remoteJidAlt`.
+
+**A armadilha:** o retrato de contatos e o atendimento precisam resolver o
+telefone com a MESMA força. Se o retrato resolver mais fraco, a mesma pessoa
+fica na lista de conhecidos como código e vira lead como telefone — a checagem
+testa um, não acha o outro, e a IA responde por cima do vendedor. Foi o que
+aconteceu no Beto em 9/12/2026: três conversas atropeladas, uma delas um
+cliente que já tinha mandado documento e ouviu "não recebi nenhum documento".
+O retrato hoje usa o mesmo `resolverLid` e grava as duas chaves; não volte a
+resolver pela última mensagem do chat.
+
+## Parear com o webhook DESLIGADO
+
+Não é cuidado extra, é a ordem certa — e a razão de 1.4 criar a instância sem
+webhook e 1.5 apontá-lo só depois.
+
+No pareamento o WhatsApp despeja o histórico recente como se fosse mensagem
+nova. Com o webhook aberto, a IA responde aquele monte de uma vez, em conversas
+que já têm dono. E nesse momento ela está sem nenhuma proteção: a lista de
+contatos conhecidos ainda não foi populada, e a rede de segurança não tem
+histórico no nosso banco para olhar, porque o webhook só entrega mensagem ao
+vivo.
+
+A janela que importa é entre **criar a instância** e **fechar o webhook** — não
+entre escanear e fechar. Quem escaneia é o cliente, e você não controla quando.
+Então crie a instância já sem webhook, ou com `"enabled": false`.
+
+Ordem que funciona:
+
+1. instância criada **sem webhook**
+2. `syncFullHistory: true` só para este pareamento
+3. cliente escaneia o QR
+4. `syncFullHistory: false` de volta (deixar ligado custa caro em toda reconexão)
+5. `POST /admin/contatos/retrato?reset=1` — e confira `codigos_resolvidos` na resposta
+6. conferir que os leads que já existirem estão com `olivia_ativa = FALSE`
+7. `GRUPO_EMPRESA` preenchido
+8. **aí** liga o webhook
+
 ## Desligar as automações do WhatsApp Business antes de ligar a IA
 
 No app do número, em **Configurações → Ferramentas comerciais**, desative
@@ -214,14 +279,20 @@ aparece no app do WhatsApp.
       (saem como `fromMe` e pausam a IA em toda conversa nova)
 - [ ] `clients/<slug>.js` criado e revisado
 - [ ] Projeto Evolution API no Railway (+ Postgres, + Redis opcional)
-- [ ] Instância criada e QR code escaneado no número do cliente
+- [ ] Instância criada **sem webhook** (ver "Parear com o webhook DESLIGADO")
+- [ ] QR code escaneado no número do cliente
+- [ ] `syncFullHistory` de volta para `false` depois do pareamento
 - [ ] Projeto do bot no Railway (+ Postgres próprio)
-- [ ] Env vars do bot preenchidas
-- [ ] Webhook do Evolution apontando pro domínio do bot
+- [ ] Env vars do bot preenchidas (`CLIENT_SLUG` em minúsculo — o Linux
+      diferencia, e `BETO` em vez de `beto` derruba o boot)
+- [ ] Retrato de contatos rodado, com `codigos_resolvidos` conferido na resposta
+- [ ] Leads que já existirem no banco conferidos com `olivia_ativa = FALSE`
+- [ ] Webhook do Evolution apontando pro domínio do bot — **por último**
 - [ ] `GET /` do bot responde com o `company` certo
 - [ ] Base de conhecimento inicial indexada
 - [ ] Teste manual: manda "oi" pro número do cliente e confere a resposta
-- [ ] Se o número for pessoal do dono: retrato de contatos rodado ANTES de liberar
+- [ ] `ignorarContatosConhecidos: true` no `clients/<slug>.js` se o número já
+      tinha conversas (sem isso o retrato não tem efeito nenhum)
 - [ ] Se houver grupo da empresa: `GRUPO_EMPRESA` preenchido com o JID
 - [ ] Combinado com o time: **não usar o botão "Novo Lead"** em número de cliente
       enquanto estiver no Evolution (é disparo pra quem não pediu contato, o
