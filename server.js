@@ -2127,6 +2127,13 @@ async function atualizarEstoque() {
     });
     const motos = r.data?.motos || [];
     if (!Array.isArray(motos) || !motos.length) throw new Error("resposta sem motos");
+    // A API diz quantas existem; se vier menos que isso, estamos vendo um
+    // pedaço e a IA negaria moto que existe. Isso aconteceu no primeiro deploy
+    // (20 de 84, por falta do parâmetro de limite) e não pode passar calado.
+    const total = Number(r.data?.total || 0);
+    if (total > motos.length) {
+      console.error(`[ESTOQUE] INCOMPLETO: a API diz  unidades e veio . Faltou aumentar o limite na URL � a IA pode negar moto que existe.`);
+    }
     estoqueCache = { motos, em: new Date(), erro: null };
     const patio = motos.filter(m => m.tipo !== "0km").length;
     console.log(`[ESTOQUE] ${motos.length} unidades (${patio} no pátio, ${motos.length - patio} por encomenda)`);

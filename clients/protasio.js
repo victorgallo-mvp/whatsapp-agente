@@ -122,7 +122,10 @@ const blocoSite = SITE
 // continua valendo e a IA volta ao comportamento de "deixa que eu confiro",
 // que é o de sempre e nunca prometeu nada errado.
 const ESTOQUE_API = {
-  url: process.env.ESTOQUE_URL || "https://simulador-de-vendas-78017.shrd03.internal.goskip.dev/backend/v1/estoque",
+  // O LIMITE É OBRIGATÓRIO. Sem ele a API devolve só 20 das 84 unidades, e a
+  // IA passaria a dizer "não tenho" para moto que existe no pátio. Descoberto
+  // em produção: o primeiro deploy carregou 20 e eu só vi porque o log conta.
+  url: process.env.ESTOQUE_URL || "https://simulador-de-vendas-78017.shrd03.internal.goskip.dev/backend/v1/estoque?limite=500",
   token: process.env.ESTOQUE_TOKEN || "",
   fotosBase: process.env.ESTOQUE_FOTOS_BASE || "https://simulador-de-vendas-78017.shrd03.internal.goskip.dev",
   intervaloMin: 120,
