@@ -2062,7 +2062,14 @@ const lidParaFone = new Map();
 async function aprenderLid(lid, phone) {
   const l = String(lid || "").replace(/\D/g, "");
   const p = String(phone || "").replace(/\D/g, "");
-  if (!l || !p || l.length < 14 || p.length < 10 || p.length > 13) return;
+  // O que separa código de telefone é o FORMATO, não o tamanho. Exigir 14
+  // dígitos no código parecia seguro e descartava gente: na instalação do Beto,
+  // 80 dos 2.451 códigos têm 12 ou 13 dígitos (ex. 6189115019435), e nenhum
+  // deles começa com 55. Telefone brasileiro começa com 55 e tem 12 ou 13.
+  const pareceFoneBr = n => n.startsWith("55") && (n.length === 12 || n.length === 13);
+  if (!l || !p || l === p) return;
+  if (p.length < 10 || p.length > 13) return;     // o destino tem que ser telefone
+  if (l.length < 12 || pareceFoneBr(l)) return;   // e a chave não pode ser um
   if (lidParaFone.get(l) === p) return;   // já sabido nesta instância
   lidParaFone.set(l, p);
   await db.query(
@@ -4022,22 +4029,49 @@ app.post("/admin/contatos/retrato", async (req, res) => {
       const p = soTelefone(c.remoteJid || c.id);
       if (p) achados.set(p, c.pushName || c.name || achados.get(p) || null);
     }
+    // POR QUE ESTE TRECHO GRAVA OS DOIS IDENTIFICADORES, E NÃO UM
+    //
+    // A pessoa chega por @lid e é gravada por telefone — esse é o padrão, e é
+    // o que mantém cada um numa pasta só. O problema é que o retrato e o
+    // atendimento resolviam o telefone com forças diferentes:
+    //
+    //   retrato (antes)  olhava só a ÚLTIMA mensagem do chat -> 13 de 2.451
+    //   atendimento      varre até 40 mensagens + a mensagem ao vivo -> 33%
+    //
+    // Resultado medido na instalação do Beto: a mesma pessoa ficou na lista de
+    // conhecidos como código 278142115668089 e virou lead como telefone
+    // 555196972190. A checagem testou o telefone, não achou o código, e a IA
+    // respondeu em três conversas que o vendedor já estava atendendo.
+    //
+    // Então aqui o retrato passa a usar o MESMO resolverLid do atendimento, e
+    // grava as duas chaves quando conhece as duas. Quem não resolve fica pelo
+    // código — e isso basta, porque para esses o atendimento também não vai
+    // resolver e também vai usar o código. Os dois lados passam a concordar.
+    let resolvidos = 0;
+    const aResolver = [];
     for (const c of chats) {
       const jid = c.remoteJid || c.id || c.jid || "";
       if (jid.endsWith("@g.us")) { grupos++; continue; }
-      const p = soTelefone(jid) || soTelefone(c.lastMessage?.key?.remoteJidAlt);
-      if (p) { achados.set(p, c.pushName || achados.get(p) || null); continue; }
-      // Conversa que veio só como @lid: o telefone não dá para descobrir, mas
-      // o LID em si serve de chave. Quando essa pessoa escreve, a mensagem
-      // chega com o mesmo LID, o parse usa o LID como identificador e a
-      // checagem de contato conhecido consulta por ele — então gravar o LID
-      // protege quem ficaria de fora. Na vinculação da Protásio eram 356
-      // conversas, todas de gente que a loja já atende.
-      if (jid.endsWith("@lid")) {
-        lidSemTelefone++;
-        const lid = jid.replace(/@lid$/, "").replace(/\D/g, "");
-        if (lid) achados.set(lid, c.pushName || achados.get(lid) || "(contato por @lid)");
-      }
+      const nome = c.pushName || null;
+      const lid  = jid.endsWith("@lid") ? jid.replace(/@lid$/, "").replace(/\D/g, "") : null;
+      const fone = soTelefone(jid) || soTelefone(c.lastMessage?.key?.remoteJidAlt);
+      if (lid)  achados.set(lid,  nome || achados.get(lid)  || "(contato por @lid)");
+      if (fone) achados.set(fone, nome || achados.get(fone) || null);
+      if (lid && fone) await aprenderLid(lid, fone);
+      else if (lid)    aResolver.push({ lid, nome });
+    }
+
+    // Varre o histórico de quem veio só como código. Em frentes limitadas: é a
+    // mesma API que entrega o WhatsApp, e martelá-la aqui atrasa mensagem real.
+    const FRENTES = 5;
+    for (let i = 0; i < aResolver.length; i += FRENTES) {
+      await Promise.all(aResolver.slice(i, i + FRENTES).map(async ({ lid, nome }) => {
+        const fone = await resolverLid(lid).catch(() => null);
+        if (!fone) { lidSemTelefone++; return; }
+        resolvidos++;
+        achados.set(fone, nome || achados.get(fone) || null);
+        await aprenderLid(lid, fone);
+      }));
     }
 
     if (req.query.reset === "1") await db.query(`DELETE FROM contatos_conhecidos`);
@@ -4049,17 +4083,20 @@ app.post("/admin/contatos/retrato", async (req, res) => {
       );
     }
     const total = await db.query(`SELECT COUNT(*)::int n FROM contatos_conhecidos`);
-    console.log(`[CONTATOS] Retrato: ${achados.size} telefones, ${grupos} grupos ignorados, ${lidSemTelefone} chats @lid sem telefone`);
+    const pares = await db.query(`SELECT COUNT(*)::int n FROM lid_telefone`).catch(() => ({ rows: [{ n: null }] }));
+    console.log(`[CONTATOS] Retrato: ${achados.size} chaves, ${grupos} grupos ignorados, ${resolvidos} códigos resolvidos para telefone, ${lidSemTelefone} sem telefone em lugar nenhum`);
     res.json({
       ok: true,
       chats_lidos: chats.length,
       contatos_lidos: contatos.length,
-      telefones_gravados: achados.size,
+      chaves_gravadas: achados.size,
       grupos_ignorados: grupos,
+      codigos_resolvidos: resolvidos,
       chats_lid_sem_telefone: lidSemTelefone,
+      pares_na_traducao: pares.rows[0].n,
       total_na_base: total.rows[0].n,
       aviso: lidSemTelefone
-        ? `${lidSemTelefone} conversas vieram só como @lid, sem telefone. O LID foi gravado como chave, então essas pessoas ficam protegidas do mesmo jeito | o que não dá é cruzar o telefone delas com o resto do painel.`
+        ? `${lidSemTelefone} conversas só existem como @lid: não há telefone em nenhuma mensagem delas. Ficam protegidas pelo código, que é o mesmo identificador que o atendimento vai usar | o que não dá é cruzar o telefone delas com o resto do painel.`
         : undefined,
     });
   } catch (err) {
