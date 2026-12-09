@@ -279,6 +279,11 @@ async function initDb() {
   // nas 15 mensagens que já chegaram: 15 de 15 extraídas, zero erro.
   await db.query(`ALTER TABLE leads ADD COLUMN IF NOT EXISTS unidade_catalogo JSONB`);
 
+  // Ids das unidades cujas fotos já foram enviadas nesta conversa. Guardado no
+  // banco e não em memória de propósito: em memória, cada deploy reenviaria a
+  // mesma foto para quem já recebeu, e nesta semana teve oito deploys.
+  await db.query(`ALTER TABLE leads ADD COLUMN IF NOT EXISTS fotos_enviadas JSONB DEFAULT '[]'::jsonb`);
+
   // Tradução entre o código interno do WhatsApp (@lid) e o telefone.
   //
   // Por que no banco e não na memória: a tradução vivia num Map, e Map morre em
@@ -1403,6 +1408,10 @@ async function processarMensagensPendentes(userId) {
       lastResponseTime[userId] = Date.now();
     }
 
+    // Foto vai DEPOIS do texto: ela descreve a moto e a imagem chega em
+    // seguida, na ordem em que uma pessoa mandaria.
+    if (!conflito && replyLimpo) await enviarFotoUnidade(userId, estoque);
+
     // PROMESSA DE RETORNO LIGA O RELÓGIO DA FILA.
     //
     // O prompt já manda: no instante em que a frase promete retorno, a tag de
@@ -2117,6 +2126,42 @@ async function resolverLid(lid) {
 // Nunca o contrário: lista vazia não significa "a loja não tem".
 let estoqueCache = { motos: [], em: null, erro: null };
 
+// FOTO DA UNIDADE, depois da fala dela.
+//
+// Dispara só quando a busca resolveu para UMA unidade. Com três na lista ela
+// descreve as três e pergunta qual — mandar foto ali seria escolher no lugar
+// do cliente, e a foto da errada confunde mais do que ajuda.
+//
+// Uma vez por unidade por conversa: foto repetida de moto que a pessoa já viu
+// é ruído, e com 42 segundos de áudio e uma imagem de 300 KB o WhatsApp dela
+// já é pesado o bastante.
+async function enviarFotoUnidade(userId, estoque) {
+  const base = AGENT_CONFIG.estoqueApi?.fotosBase;
+  if (!base || !estoque || estoque.naoTem) return;
+  if (estoque.unidades?.length !== 1) return;
+  const u = estoque.unidades[0];
+  if (!u.fotos?.length || !u.id) return;
+
+  const l = (await db.query(`SELECT fotos_enviadas FROM leads WHERE phone = $1`, [userId]).catch(() => ({ rows: [] }))).rows[0];
+  const ja = Array.isArray(l?.fotos_enviadas) ? l.fotos_enviadas : [];
+  if (ja.includes(u.id)) return;
+
+  const km = u.tipo !== "0km" && u.km > 0 ? `, ${Number(u.km).toLocaleString("pt-BR")} km` : "";
+  try {
+    await wppSendImage(userId, base + u.fotos[0], `${u.marca} ${u.modelo} ${u.ano}${km}`);
+    await db.query(
+      `UPDATE leads SET fotos_enviadas = COALESCE(fotos_enviadas,'[]'::jsonb) || $2::jsonb WHERE phone = $1`,
+      [userId, JSON.stringify([u.id])]
+    ).catch(() => {});
+    await addToHistory(userId, "assistant", `(foto enviada: ${u.marca} ${u.modelo} ${u.ano})`);
+    console.log("[FOTO] Enviada:", u.marca, u.modelo, u.ano, "para", userId);
+  } catch (err) {
+    // Foto é reforço, não a resposta. Se falhar, a conversa segue com o texto
+    // que já foi enviado — e o id NÃO é marcado, então tenta de novo depois.
+    console.error("[FOTO] Falhou:", err.response?.status || err.message);
+  }
+}
+
 async function atualizarEstoque() {
   const cfg = AGENT_CONFIG.estoqueApi;
   if (!cfg?.url || !cfg?.token) return;
@@ -2132,7 +2177,7 @@ async function atualizarEstoque() {
     // (20 de 84, por falta do parâmetro de limite) e não pode passar calado.
     const total = Number(r.data?.total || 0);
     if (total > motos.length) {
-      console.error(`[ESTOQUE] INCOMPLETO: a API diz  unidades e veio . Faltou aumentar o limite na URL � a IA pode negar moto que existe.`);
+      console.error(`[ESTOQUE] INCOMPLETO: a API diz  unidades e veio . Faltou aumentar o limite na URL � a IA pode negar moto que existe.`);
     }
     estoqueCache = { motos, em: new Date(), erro: null };
     const patio = motos.filter(m => m.tipo !== "0km").length;
