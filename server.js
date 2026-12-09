@@ -2458,7 +2458,7 @@ function blocosDeContexto({ lead = null, knowledge = [], slots = null, estoque =
     });
     const fer = feriadosProximos({ dias: 21, extras: ag.feriadosExtras || [], hoje: agora });
 
-    // A janela de horário vai junto de cada data. Sábado na Sorrix é 8h às
+    // A janela de horário vai junto de cada data. Sábado na Sorrix é 9h às
     // 11h30 e dia útil é 9h às 18h30: deixar isso como regra no prompt
     // obrigaria o modelo a lembrar qual dia é qual, que é a inferência que
     // falha. Aqui ele lê a faixa ao lado do dia.
