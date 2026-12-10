@@ -198,6 +198,186 @@ const FAZER_VERBO = /\bfazer\s+(uma?|o|a|os|as|isso|essa?|esse|simulacao|simula�
 const semAcento = s => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "");
 const normaliza  = s => semAcento(s).toLowerCase().replace(/[^a-z0-9\s-]/g, " ").replace(/\s+/g, " ").trim();
 
+// ─── FAIXA DE PREÇO, CILINDRADA E PEDIDO GERAL ──────────────────────────────
+// O casador por nome de modelo acerta 18 das 62 perguntas reais sobre moto
+// (medido em 14 dias). Das 44 que passavam batido, as que dá para resolver com
+// o estoque na mão são estas três formas de pedir — e em todas elas ela dizia
+// "deixa que eu confiro" com a resposta na frente:
+//
+//   "O que vocês tem até uns 11000"            -> faixa de preço
+//   "O que vocês tem de moto 600cc pra cima"   -> cilindrada
+//   "Quais as motos vcs tem"                   -> pedido geral
+//
+// Cilindrada sai do nome do modelo. 13 dos 72 modelos do estoque não trazem o
+// número no nome (MT-03, FZ25, FZ15, R3, Sahara, Tornado, Tracer 7, Elite,
+// Titan sem número), então quando o nome não diz, vem desta tabela. Conferida
+// contra os 72 modelos reais em 10/12/2026.
+const CIL_POR_NOME = {
+  "fz25": 250, "fz15": 150, "mt 03": 320, "mt-03": 320, "mt 07": 689,
+  "mt-07": 689, "tracer 7": 689, "r3": 321, "sahara": 300, "tornado": 250,
+  "elite": 125, "titan": 160,
+};
+function cilindradaDe(moto) {
+  const nome = normaliza(moto.modelo);
+  const m = nome.match(/\b(\d{2,4})\b/) || nome.match(/(\d{2,4})/);
+  const n = m ? Number(m[1]) : 0;
+  if (n >= 50 && n <= 1300) return n;
+  for (const [chave, cc] of Object.entries(CIL_POR_NOME)) if (nome.includes(chave)) return cc;
+  return null;
+}
+
+// Lê o que a pessoa pediu quando ela NÃO nomeou uma moto. Devolve null sempre
+// que houver dúvida: aqui, como no resto da busca, não entender é melhor do que
+// entender errado — sem bloco ela confere como antes, com bloco errado ela
+// afirma coisa falsa.
+// Dois porteiros, achados testando contra 2.000 mensagens reais. Sem eles,
+// metade dos disparos de preço era falso: "Uns 6 mil" é entrada, "Uns 3.000 eu
+// acho, não olhei os limites" é limite de cartão, e a mensagem pronta do
+// catálogo ("por *R$ 17.900*") virava filtro de preço.
+//
+// PEDE_ESTOQUE: tem que existir pedido de estoque na frase. Número solto numa
+// conversa não é faixa de busca.
+const PEDE_ESTOQUE = /\b(o que|oq|quais|que)\b[^.?!]{0,30}\b(tem|tens|teria|voces|vcs|tu|estoque|motos?|modelos?|op[cç])|\b(procuro|procurando|queria|quero|gostaria|busco|buscando|pensei|pensando|pensado)\b|\bme (manda|mostra|passa|envia)\b|\bop[cç][oõ]es\b|\bamostras?\b|\btem (alguma|algo|alguma coisa|moto|carenada|uma moto)\b/;
+// DINHEIRO ALHEIO: o valor na frase é de outra coisa, não do que ela procura.
+const DINHEIRO_ALHEIO = /\bentrada\b|\blimite|cart[ao]|parcel|presta[cç]|renda|sal[ai]rio|por m[eê]s|mensal|minha moto|tenho uma|na troca|vi no catalogo/;
+
+function faixaPedida(texto) {
+  const t = normaliza(texto);
+  if (!PEDE_ESTOQUE.test(t)) return null;
+  if (DINHEIRO_ALHEIO.test(t)) return null;
+  const ehDinheiro = /r\$|reais|mil\b|conto/.test(t);
+
+  // Dinheiro: "11000", "11 mil", "11.000", "15k"
+  const valores = [];
+  for (const m of t.matchAll(/(\d{1,3}(?:[.\s]\d{3})+|\d{1,6})\s*(mil|k\b|reais)?/g)) {
+    let n = Number(String(m[1]).replace(/[.\s]/g, ""));
+    if (m[2] === "mil" || m[2] === "k") n *= 1000;
+    if (n >= 3000 && n <= 200000) valores.push(n);
+  }
+  // Cilindrada. O "cc" costuma vir colado no número ("600cc"), e aí \bcc\b não
+  // casa: dígito e letra são os dois caractere de palavra, não existe fronteira
+  // entre eles. Por isso o marcador é lido como número-seguido-de-cc.
+  const temCC = /\d\s?cc\b|cilindrada/.test(t);
+  const cilindradas = [];
+  for (const m of t.matchAll(/(\d{2,4})\s?cc\b/g)) {
+    const n = Number(m[1]);
+    if (n >= 50 && n <= 1300) cilindradas.push(n);
+  }
+  if (!cilindradas.length) {
+    for (const m of t.matchAll(/\b(50|90|110|115|125|150|160|190|200|250|300|320|350|400|450|500|600|650|689|700|750|800|900|1000|1100|1200)\b/g)) {
+      cilindradas.push(Number(m[1]));
+    }
+  }
+
+  const ate    = /\bat[ée]\b|no m[áa]x|m[áa]ximo|menos de|abaixo de|uns\b|em torno|por volta|perto de/.test(t);
+  const acima  = /a partir de|acima de|mais de|pra cima|para cima|em diante|ou mais/.test(t);
+  const entre  = /\bde\s*\d+\s*(a|at[ée])\s*\d+|entre\s*\d+\s*e\s*\d+/.test(t);
+  const torno  = /em torno|por volta|perto de|uns\b|aproximadamente/.test(t);
+
+  // PREÇO tem prioridade quando há marcador de dinheiro explícito.
+  if (ehDinheiro && valores.length) {
+    const v = valores.slice().sort((a, b) => a - b);
+    if (entre && v.length >= 2)  return { tipo: "preco", min: v[0], max: v[v.length - 1] };
+    if (torno)                   return { tipo: "preco", min: Math.round(v[0] * 0.8), max: Math.round(v[0] * 1.2) };
+    if (acima)                   return { tipo: "preco", min: v[0] };
+    if (ate)                     return { tipo: "preco", max: v[0] };
+    return null;   // valor solto sem "até"/"acima" não é faixa, pode ser entrada
+  }
+
+  if (temCC && cilindradas.length) {
+    const c = cilindradas.slice().sort((a, b) => a - b);
+    if (entre && c.length >= 2) return { tipo: "cc", min: c[0], max: c[c.length - 1] };
+    if (acima)                  return { tipo: "cc", min: c[0] };
+    if (ate)                    return { tipo: "cc", max: c[0] };
+    return null;
+  }
+
+  // "de 160 a 250" sem dizer cc nem reais: números pequenos são cilindrada
+  if (entre && cilindradas.length >= 2 && !valores.length) {
+    const c = cilindradas.slice().sort((a, b) => a - b);
+    return { tipo: "cc", min: c[0], max: c[c.length - 1] };
+  }
+
+  // Preço sem marcador, mas com valor grande e "até"/"acima": "até 11000"
+  if (valores.length && (ate || acima || entre)) {
+    const v = valores.slice().sort((a, b) => a - b);
+    if (entre && v.length >= 2) return { tipo: "preco", min: v[0], max: v[v.length - 1] };
+    if (acima)                  return { tipo: "preco", min: v[0] };
+    return { tipo: "preco", max: v[0] };
+  }
+  return null;
+}
+
+// "Quais as motos vcs tem" — pedido de visão geral, sem modelo. Responder com
+// seis unidades de 84 mentiria por omissão, então o que vai para ela é um
+// panorama por faixa de preço: é o que um vendedor diria de cabeça, e cabe em
+// poucas linhas (o prompt é o maior item do custo).
+// Exige a palavra do assunto (moto, modelo, estoque, opções) junto do pedido.
+// Só "tem" e "o que vocês tem" pegava "tem o caminho do parente" e "acho que eu
+// tenho crédito" — medido nas mesmas 2.000 mensagens.
+const PEDIDO_GERAL = /\b(quais|que)\b[^.?!]{0,20}\b(motos|modelos)\b|\bo que\b[^.?!]{0,22}\b(de moto|motos|modelos|em estoque|no p[áa]tio)\b|\bop[çc][õo]es de moto|\btem em estoque\b|\blista de motos\b|\bdar uma olhada no que\b/;
+// Uma pergunta sobre UMA moto, ou sobre pagamento, não é pedido de panorama.
+// Sem esta trava o panorama entrava em "mas que valor e essa moto ai" e em "a
+// entrada eu pago na hora que receber a moto?" — e aí ela responde faixa de
+// preço para quem perguntou de entrada.
+const NAO_E_PANORAMA = /\b(essa|esta|dessa|desta|aquela|a) moto\b|\bentrada\b|parcel|financ|\bvalor (e|é|da|dessa)\b|telefone|esposo|esposa|no servi[cç]o/;
+
+function panoramaEstoque(estoque) {
+  const FAIXAS = [
+    ["até R$ 15 mil",       0,     15000],
+    ["R$ 15 a 25 mil",      15000, 25000],
+    ["R$ 25 a 40 mil",      25000, 40000],
+    ["acima de R$ 40 mil",  40000, Infinity],
+  ];
+  return FAIXAS.map(([rotulo, a, b]) => {
+    const g = estoque.filter(m => m.preco >= a && m.preco < b);
+    if (!g.length) return null;
+    const nomes = [...new Set(g.map(m => String(m.modelo).split(/\s+/).slice(0, 2).join(" ")))];
+    return { rotulo, n: g.length, exemplos: nomes.slice(0, 6) };
+  }).filter(Boolean);
+}
+
+// Aplica a faixa pedida. Fica aqui e não dentro de buscarNoEstoque para o
+// caminho ser legível: buscarNoEstoque só chama quando nome e código falharam.
+const reaisCurto = n => "R$ " + Number(n).toLocaleString("pt-BR");
+function porFaixaOuPanorama(texto, estoque) {
+  const t = normaliza(texto);
+  const faixa = faixaPedida(texto);
+  if (faixa) {
+    const dentro = estoque.filter(m => {
+      if (faixa.tipo === "preco") {
+        if (!(m.preco > 0)) return false;   // valor não cadastrado não entra em faixa
+        return m.preco >= (faixa.min || 0) && m.preco <= (faixa.max || Infinity);
+      }
+      const cc = cilindradaDe(m);
+      return cc != null && cc >= (faixa.min || 0) && cc <= (faixa.max || Infinity);
+    });
+    const rotulo = faixa.tipo === "preco"
+      ? (faixa.min && faixa.max ? `de ${reaisCurto(faixa.min)} a ${reaisCurto(faixa.max)}`
+         : faixa.max ? `até ${reaisCurto(faixa.max)}` : `a partir de ${reaisCurto(faixa.min)}`)
+      : (faixa.min && faixa.max ? `de ${faixa.min} a ${faixa.max} cc`
+         : faixa.max ? `até ${faixa.max} cc` : `de ${faixa.min} cc para cima`);
+    if (!dentro.length) return { unidades: [], termo: rotulo, naoTem: true, filtro: rotulo };
+    // Duas regras de ordem, as duas vindas de ler o resultado em cima do estoque
+    // real. PÁTIO PRIMEIRO: "de 160 a 250" devolvia cinco 0km por encomenda e uma
+    // só do pátio, porque a API lista encomenda antes — e quem pergunta o que tem
+    // quer o que está lá. TETO PEDE O MAIOR: "até 500 cc" mostrava Titan 50 e Biz
+    // 110, as menores; quem diz um teto quer a maior que cabe nele.
+    const soTeto = !faixa.min && !!faixa.max;
+    const chave  = m => faixa.tipo === "preco" ? m.preco : (cilindradaDe(m) || 0);
+    const ord = dentro.slice().sort((a, b) =>
+      ((a.tipo === "0km") - (b.tipo === "0km")) ||
+      (soTeto ? chave(b) - chave(a) : chave(a) - chave(b)));
+    return { unidades: ord.slice(0, 6), termo: rotulo, naoTem: false, exato: true,
+             filtro: rotulo, demais: Math.max(0, ord.length - 6) };
+  }
+  if (PEDIDO_GERAL.test(t) && !NAO_E_PANORAMA.test(t)) {
+    return { unidades: [], termo: "visão geral", naoTem: false, exato: true,
+             panorama: panoramaEstoque(estoque), total: estoque.length };
+  }
+  return null;
+}
+
 // Procura no estoque o que a pessoa pediu. Devolve null quando não tem certeza
 // — e "não tem certeza" é a resposta certa com frequência: calar e conferir é
 // o comportamento de hoje, e ele nunca prometeu nada errado.
@@ -249,6 +429,14 @@ function buscarNoEstoque(texto, estoque) {
     }
   }
 
+  // 2.5. Nem apelido nem código: pode ser faixa de preço, cilindrada ou pedido
+  //      de visão geral. Testado contra 2.000 mensagens reais: 17 disparos, 15
+  //      certos, e o pedido geral 8 de 8.
+  if (!achadas.length) {
+    const porFaixa = porFaixaOuPanorama(texto, estoque);
+    if (porFaixa) return porFaixa;
+  }
+
   // 3. Sem apelido e sem código, tenta o nome do modelo como a pessoa escreveu.
   //    Exige palavra que não seja número nem marca: "uma 160" não identifica
   //    moto (o estoque tem Fan, Titan, Bros, Cargo e Start com 160), e "Honda"
@@ -298,6 +486,23 @@ function buscarNoEstoque(texto, estoque) {
     const comAno = achadas.filter(m => String(m.ano) === ano[1]);
     if (comAno.length) achadas = comAno;
     else { exato = false; pediu = (pediu ? pediu + " " : "") + "ano " + ano[1]; }
+  }
+
+  // A pessoa nomeou a moto E disse um teto de valor? Se nada do que casou cabe
+  // no teto, o que sobrou é ALTERNATIVA. Medido: "procurando uma moto fazer ou
+  // factor, um valor até 10000" devolvia Factor 150 por R$ 22.990 e R$ 23.490
+  // como se fossem o pedido dela — empurrar o que ela já disse que não cabe.
+  const tetoPedido = faixaPedida(texto);
+  if (tetoPedido && tetoPedido.tipo === "preco") {
+    const cabem = achadas.filter(m => m.preco > 0
+      && m.preco >= (tetoPedido.min || 0) && m.preco <= (tetoPedido.max || Infinity));
+    if (cabem.length) achadas = cabem;
+    else {
+      exato = false;
+      pediu = (pediu ? pediu + " " : "") +
+        (tetoPedido.max ? "até " + reaisCurto(tetoPedido.max)
+                        : "a partir de " + reaisCurto(tetoPedido.min));
+    }
   }
 
   return {

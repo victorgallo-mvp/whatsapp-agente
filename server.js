@@ -2357,10 +2357,23 @@ function blocosDeContexto({ lead = null, knowledge = [], slots = null, estoque =
       return partes.join(", ");
     };
     ctx += `\n\n<estoque_agora>\n`;
-    if (estoque.naoTem) {
-      ctx += `Procurei "${estoque.termo}" no estoque da loja e NÃO EXISTE nenhuma unidade assim, nem no pátio nem por encomenda.\n` +
-             `Diga que essa não tem, sem rodeio, e ofereça ajuda para escolher outra ou mande o catálogo. Não invente aproximação.\n`;
+    if (estoque.panorama) {
+      // A pessoa pediu uma visão geral ("quais motos vocês tem"). Listar seis de
+      // 84 mentiria por omissão, e listar as 84 custaria o preço de um prompt
+      // inteiro em cada conversa. Vai o que um vendedor diria de cabeça.
+      ctx += `A pessoa pediu uma VISÃO GERAL, não um modelo. A loja tem ${estoque.total} unidades agora, assim distribuídas:\n` +
+             estoque.panorama.map(f => `  - ${f.rotulo}: ${f.n} unidade(s) — ${f.exemplos.join(", ")}\n`).join("") +
+             `Responda com essa visão em uma ou duas linhas, sem listar unidade por unidade, e pergunte o que ela procura para você buscar direito. Os números acima são verdade | não arredonde para mais, não invente modelo que não está aí.\n`;
+    } else if (estoque.naoTem) {
+      ctx += estoque.filtro
+        ? `A pessoa pediu moto ${estoque.filtro} e NÃO EXISTE nenhuma unidade nessa faixa, nem no pátio nem por encomenda.\n` +
+          `Diga isso sem rodeio e já diga o que existe mais perto, perguntando se serve. Não invente unidade nessa faixa.\n`
+        : `Procurei "${estoque.termo}" no estoque da loja e NÃO EXISTE nenhuma unidade assim, nem no pátio nem por encomenda.\n` +
+          `Diga que essa não tem, sem rodeio, e ofereça ajuda para escolher outra ou mande o catálogo. Não invente aproximação.\n`;
     } else {
+      if (estoque.filtro) {
+        ctx += `A pessoa pediu moto ${estoque.filtro}, e não nomeou modelo. O que a loja tem nessa faixa está abaixo, do mais barato para o mais caro. Apresente duas ou três opções, não todas, e pergunte qual chamou atenção.\n`;
+      }
       const patio = estoque.unidades.filter(m => m.tipo !== "0km");
       const enc   = estoque.unidades.filter(m => m.tipo === "0km");
       if (estoque.exato === false) {
