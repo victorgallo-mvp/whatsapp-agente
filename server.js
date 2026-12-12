@@ -5,6 +5,7 @@ const nodemailer = require("nodemailer");
 const { Pool }   = require("pg");
 const cron       = require("node-cron");
 const path       = require("path");
+const fs         = require("fs");
 
 const app = express();
 app.use(express.json({ limit: "25mb" })); // áudio em base64 estoura o padrão de 100kb
@@ -283,6 +284,9 @@ async function initDb() {
   // banco e não em memória de propósito: em memória, cada deploy reenviaria a
   // mesma foto para quem já recebeu, e nesta semana teve oito deploys.
   await db.query(`ALTER TABLE leads ADD COLUMN IF NOT EXISTS fotos_enviadas JSONB DEFAULT '[]'::jsonb`);
+  // Áudios gravados já enviados nesta conversa. Mesma ideia de fotos_enviadas:
+  // o áudio de localização é um só e mandar duas vezes soa automático.
+  await db.query(`ALTER TABLE leads ADD COLUMN IF NOT EXISTS audios_enviados JSONB DEFAULT '[]'::jsonb`);
 
   // Tradução entre o código interno do WhatsApp (@lid) e o telefone.
   //
@@ -1383,6 +1387,9 @@ async function processarMensagensPendentes(userId) {
       .replace(/\[VISITA_CANCELADA\].*/g, "")
       .replace(/\[PRECISA_SUPORTE\].*/g, "")
       .replace(/\[TRANSFERIR_ATENDENTE\].*/g, "")
+      // Sem `.*` de propósito: esta tag não carrega carga nenhuma e costuma vir
+      // no meio ou no fim da frase. Com `.*` ela levaria o resto do texto dela.
+      .replace(/\s*\[AUDIO_LOCALIZACAO\]\s*/g, " ")
       .replace(/\[CONSULTAR_TIME\].*/g, "")
       .replace(/\[COMPROVANTE_RECEBIDO\].*/g, "")
       .replace(/\[AGENDAMENTO_SOLICITADO\].*/g, "")
@@ -1411,6 +1418,11 @@ async function processarMensagensPendentes(userId) {
     // Foto vai DEPOIS do texto: ela descreve a moto e a imagem chega em
     // seguida, na ordem em que uma pessoa mandaria.
     if (!conflito && replyLimpo) await enviarFotoUnidade(userId, estoque);
+
+    // Áudio de localização, pela tag. Mesma ordem da foto: o texto curto dela
+    // vai primeiro e o áudio chega em seguida, como alguém que escreve "deixa
+    // eu te explicar" e manda um áudio.
+    if (!conflito && reply.includes("[AUDIO_LOCALIZACAO]")) await enviarAudioLocalizacao(userId);
 
     // PROMESSA DE RETORNO LIGA O RELÓGIO DA FILA.
     //
@@ -2173,6 +2185,59 @@ let estoqueCache = { motos: [], em: null, erro: null };
 // Uma vez por unidade por conversa: foto repetida de moto que a pessoa já viu
 // é ruído, e com 42 segundos de áudio e uma imagem de 300 KB o WhatsApp dela
 // já é pesado o bastante.
+// ─── ÁUDIO GRAVADO DE LOCALIZAÇÃO ───────────────────────────────────────────
+// A pergunta "onde fica a loja" é a que mais planta objeção: a loja está em
+// Torres e boa parte do movimento vem da Grande Porto Alegre. Respondida por
+// texto, ela vira um parágrafo defensivo. Gravada na voz da loja, em 42
+// segundos, ela responde cinco coisas de uma vez — saíram de Porto Alegre mas
+// ficaram 27 anos na região, entregam em 200 km sem cobrar frete, têm oficina
+// autorizada em várias cidades, têm despachante para a papelada, e não pegam
+// entrada antecipada no financiamento.
+//
+// Por que por TAG e não por regex na mensagem do cliente: a tag deixa a decisão
+// com quem está lendo a conversa. "Onde fica a loja?" e "eu moro em Porto
+// Alegre" têm as mesmas palavras e pedidos opostos, e quem distingue isso bem é
+// o modelo, não a expressão. O meu detector por regex acertou 27/27 num teste,
+// mas ele não sabe se a pergunta já foi respondida duas mensagens antes.
+//
+// Vai como nota de voz (sendWhatsAppAudio) e em base64, lido do disco: assim
+// não depende de o arquivo estar publicamente acessível por URL.
+async function enviarAudioLocalizacao(userId) {
+  const arquivo = AGENT_CONFIG.audioLocalizacao;
+  if (!arquivo) return;
+  const caminho = path.join(__dirname, "public", "audio", arquivo);
+  if (!fs.existsSync(caminho)) {
+    console.error("[AUDIO] Arquivo não encontrado:", caminho);
+    return;
+  }
+  const l = (await db.query(`SELECT audios_enviados FROM leads WHERE phone = $1`, [userId])
+    .catch(() => ({ rows: [] }))).rows[0];
+  const ja = Array.isArray(l?.audios_enviados) ? l.audios_enviados : [];
+  if (ja.includes("localizacao")) {
+    console.log("[AUDIO] Localização já foi enviada nesta conversa, não repete:", userId);
+    return;
+  }
+  try {
+    await axios.post(
+      `${EVOLUTION_URL}/message/sendWhatsAppAudio/${EVOLUTION_INSTANCE}`,
+      { number: destinoWpp(userId), audio: fs.readFileSync(caminho).toString("base64") },
+      { headers: EVOLUTION_HEADERS(), timeout: 60000 }
+    );
+    await db.query(
+      `UPDATE leads SET audios_enviados = COALESCE(audios_enviados,'[]'::jsonb) || $2::jsonb WHERE phone = $1`,
+      [userId, JSON.stringify(["localizacao"])]
+    ).catch(() => {});
+    // Fica no histórico para ela saber que já explicou, e não repetir por texto.
+    await addToHistory(userId, "assistant", "(áudio enviado: onde fica a loja, entrega em 200 km sem frete, oficina autorizada, despachante)");
+    console.log("[AUDIO] Localização enviada para", userId);
+  } catch (err) {
+    // Áudio é reforço. Se falhar, o texto dela já foi — e o marcador NÃO é
+    // gravado, então a próxima pergunta tenta de novo.
+    console.error("[AUDIO] Falhou:", err.response?.status || err.message,
+                  JSON.stringify(err.response?.data || "").slice(0, 200));
+  }
+}
+
 async function enviarFotoUnidade(userId, estoque) {
   const base = AGENT_CONFIG.estoqueApi?.fotosBase;
   if (!base || !estoque || estoque.naoTem) return;
