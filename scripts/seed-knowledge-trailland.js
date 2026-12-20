@@ -21,7 +21,7 @@
 
 const axios = require("axios");
 
-const BASE      = process.env.BASE_URL || "https://whatsapp-agente-production-5d73.up.railway.app";
+const BASE      = process.env.BASE_URL || "https://whatsapp-agente-production-fc65.up.railway.app";
 const CLIENT_ID = "trailland";
 const DRY_RUN   = process.argv.includes("--dry-run");
 

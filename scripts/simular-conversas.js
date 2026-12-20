@@ -19,7 +19,8 @@
 
 const axios = require("axios");
 
-const BASE     = process.env.BASE_URL || "https://whatsapp-agente-production-5d73.up.railway.app";
+// Padrão: bot da TrailLand (só usa o playground, não fala com cliente).
+const BASE     = process.env.BASE_URL || "https://whatsapp-agente-production-fc65.up.railway.app";
 const API_KEY  = process.env.ANTHROPIC_API_KEY;
 const arg      = (n, def) => { const i = process.argv.indexOf("--" + n); return i > 0 ? process.argv[i + 1] : def; };
 const AGENTE   = arg("agente", "trailland-fechamento");

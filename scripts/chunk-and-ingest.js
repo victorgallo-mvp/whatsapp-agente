@@ -8,7 +8,7 @@
 //   node scripts/chunk-and-ingest.js <arquivo.pdf|arquivo.txt> [opções]
 //
 // Opções:
-//   --base <url>          URL do servidor (default: BASE_URL do env ou produção Railway)
+//   --base <url>          URL do servidor (obrigatório, ou BASE_URL no env; sem padrão)
 //   --source-type <tipo>  source_type gravado no knowledge_base (default: "institucional")
 //   --client-id <id>      client_id alvo (default: "viltrum")
 //   --max-chars <n>       tamanho alvo de cada chunk em caracteres (default: 900)
@@ -148,7 +148,11 @@ async function main() {
     process.exit(1);
   }
 
-  const base       = args.base || process.env.BASE_URL || "https://whatsapp-agente-production-5d73.up.railway.app";
+  const base       = args.base || process.env.BASE_URL;
+  if (!base && !args["dry-run"]) {
+    console.error("Informe o destino com --base <url> ou BASE_URL. Não há padrão: o antigo era o deploy da Olivia (Viltrum).");
+    process.exit(1);
+  }
   const sourceType = args["source-type"] || "institucional";
   const clientId   = args["client-id"] || "viltrum";
   const maxChars   = parseInt(args["max-chars"] || "900", 10);

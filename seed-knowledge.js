@@ -1,6 +1,9 @@
 const axios = require("axios");
 
-const BASE = "https://whatsapp-agente-production-5d73.up.railway.app";
+// Sem padrão de propósito: o destino antigo era o deploy da Olivia (Viltrum),
+// e gravar conhecimento no cliente errado é pior que falhar.
+const BASE = process.env.BASE_URL;
+if (!BASE) { console.error("Defina BASE_URL com a URL do deploy de destino, ex.: BASE_URL=https://<deploy>.up.railway.app"); process.exit(1); }
 
 const entries = [
   { source_type: "product",      context: "cartao visita flyer",            content: "Cartões de visita e flyers são produzidos em lote mínimo de 1000 unidades. Disponíveis em acabamento simples ou laminação fosca com verniz localizado." },

@@ -11,9 +11,13 @@
 
 const axios = require("axios");
 
-const BASE      = process.env.BASE_URL || "https://whatsapp-agente-production-5d73.up.railway.app";
+const BASE      = process.env.BASE_URL;
 const CLIENT_ID = "viltrum";
 const DRY_RUN   = process.argv.includes("--dry-run");
+
+// Sem padrão de propósito: o destino antigo era o deploy da Olivia (Viltrum),
+// e gravar conhecimento no cliente errado é pior que falhar.
+if (!BASE && !DRY_RUN) { console.error("Defina BASE_URL com a URL do deploy de destino, ex.: BASE_URL=https://<deploy>.up.railway.app"); process.exit(1); }
 
 const entries = [
   {
