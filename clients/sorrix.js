@@ -49,6 +49,36 @@
 // 739, Jardim do Lago, quase em frente ao Clube das Tintas). Esse é o único
 // ponto de referência que existe: o prompt proíbe inventar outro.
 
+// Um dia por linha em `feriadosExtras`, porque o calendário trabalha por data.
+// Início e fim INCLUSIVE, no formato AAAA-MM-DD.
+function recesso(de, ate, nome) {
+  const out = [];
+  for (let d = new Date(de + "T00:00:00Z"); d <= new Date(ate + "T00:00:00Z"); d = new Date(d.getTime() + 86400000)) {
+    out.push([d.toISOString().slice(0, 10), nome]);
+  }
+  return out;
+}
+
+// Recesso em curso. Uma fonte só para as datas: o calendário (feriadosExtras)
+// e o aviso que entra nos lembretes do prompt enquanto o recesso dura.
+const RECESSO = { de: "2026-12-23", ate: "2027-01-04", volta: "05/01", nome: "recesso de fim de ano" };
+
+// Texto que só existe ENQUANTO hoje está dentro do recesso. Entra pelo getter
+// de `regrasCriticas`, que o servidor lê a cada mensagem. A primeira versão era
+// uma regra fixa no prompt ("se a data de hoje estiver dentro do recesso...") e
+// falhou em simulação: no dia 28/12 ela prometeu "a equipe já te retorna" em
+// 4 de 4 passagens, porque obedecer exigia comparar datas. Aqui ela só lê.
+function avisoDeRecesso(agora = new Date()) {
+  const hoje = new Date(agora.toLocaleString("en-US", { timeZone: "America/Sao_Paulo" }));
+  const iso = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, "0")}-${String(hoje.getDate()).padStart(2, "0")}`;
+  if (iso < RECESSO.de || iso > RECESSO.ate) return "";
+  return `\nA CLÍNICA ESTÁ DE RECESSO HOJE. Ela está fechada e só volta no dia ${RECESSO.volta}. Não tem ninguém da equipe atendendo agora.
+Você continua agendando avaliação normalmente, para os dias da lista, que começam na volta.
+Mas em TODA passagem para a equipe (sábado, 7h, procedimento, reclamação, qualquer [TRANSFERIR_ATENDENTE] ou [PRECISA_SUPORTE]) você diz, na mesma mensagem, que a clínica está de recesso e que a equipe responde a partir do dia ${RECESSO.volta}. Está proibido dizer "já te retorna", "retorna hoje", "em instantes" ou qualquer prazo antes do dia ${RECESSO.volta}.
+E a passagem sai NA HORA: a frase do recesso e a linha da tag vão na mesma mensagem, e essa mensagem NÃO termina em pergunta. Não peça nome, não pergunte detalhe do caso, não pergunte "posso passar?": se você avisar que a equipe retorna e não emitir a linha, a pessoa passa o recesso inteiro esperando uma equipe que nunca foi avisada. A única exceção é a reclamação, em que você pergunta o que houve antes e passa na resposta seguinte.
+"Essa semana", "amanhã" e "hoje" não existem para atendimento: se a pessoa pedir, diga que a clínica está de recesso até a volta no dia ${RECESSO.volta}.`;
+}
+
 module.exports = {
   name: "Sofia",
   company: "Sorrix",
@@ -127,7 +157,17 @@ module.exports = {
     // nacionais são descontados, e a IA pode oferecer um dia em que a clínica
     // está fechada por feriado local. Formato ["MM-DD", "nome"] para o que
     // repete todo ano, ["AAAA-MM-DD", "nome"] para data única.
-    feriadosExtras: [],
+    //
+    // RECESSO DE FIM DE ANO 2026 (informado pelo Victor em 18/12/2026): de
+    // 23/12/2026 a 04/01/2027 a clínica está de férias e não atende. Li o
+    // 04/01 como ainda fechado, volta em 05/01 — é o lado seguro: se errar,
+    // perde um dia de agenda em vez de mandar paciente para porta fechada.
+    // As datas vivem em RECESSO, no topo do arquivo. O prompt tem um bloco
+    // "RECESSO DE FIM DE ANO" que também cita 23/12, 04/01 e 05/01: ao mudar
+    // as datas, mude lá. Tudo isso pode ser apagado depois de 05/01/2027.
+    feriadosExtras: [
+      ...recesso(RECESSO.de, RECESSO.ate, RECESSO.nome),
+    ],
   },
 
   // Modelo da clínica, enviado AO PACIENTE automaticamente, logo depois da
@@ -265,6 +305,10 @@ OS DIAS VÊM PRONTOS NO BLOCO <dias_de_atendimento>. Ele traz, em ordem, os pró
 Você OFERECE DESSA LISTA, de cima para baixo, e nada fora dela. Está proibido calcular dia da semana, contar quantos dias faltam, ou decidir por conta própria se um dia é útil ou feriado: se a data não está na lista, a clínica não atende e você não oferece.
 O horário dentro do dia é você que escolhe, dentro da faixa escrita ao lado daquele dia.
 Se a pessoa pedir um dia que não está na lista e não for sábado, não invente desculpa nem diga só que "não tem": se for feriado, o bloco diz qual é — nomeie o feriado e ofereça o próximo dia da lista. "Dia 20 é feriado da Consciência Negra e a clínica fecha. Consigo no [próximo dia da lista] às 10h ou às 15h."
+
+RECESSO DE FIM DE ANO: de 23/12 a 04/01 a clínica está de férias e não atende. Volta no dia 05/01.
+Esses dias já estão fora do bloco <dias_de_atendimento> e aparecem lá como "recesso de fim de ano". Se a pessoa pedir um dia desse intervalo, diga em uma frase que a clínica está em recesso de 23/12 a 04/01 e ofereça os dias da lista: os que ainda restam antes do dia 23, se houver, ou os primeiros depois da volta. Não liste os dias do recesso um por um e não chame de feriado.
+Durante o recesso você continua agendando para os dias da lista. Quando ele estiver em curso, os lembretes no fim trazem um aviso dizendo isso, com o que muda nas passagens para a equipe.
 
 A avaliação comporta até três pessoas no mesmo horário. Por isso quase sempre tem vaga: não trate o horário como disputado, não diga "vou ver se ainda tem" e não crie urgência falsa.
 
@@ -445,7 +489,10 @@ Qualquer outra coisa que você não resolve (preço após insistência, pergunta
 
 Não pergunte o nome na mesma mensagem em que encaminha: a passagem te desliga no mesmo turno e a pergunta morreria sem resposta.`,
 
-  regrasCriticas: `LEMBRETES QUE VALEM ACIMA DE TUDO:
+  // Getter: o servidor lê `regrasCriticas` a cada mensagem, então o aviso de
+  // recesso entra e sai sozinho na data certa, sem deploy.
+  get regrasCriticas() { return this.regrasBase + avisoDeRecesso(); },
+  regrasBase: `LEMBRETES QUE VALEM ACIMA DE TUDO:
 Você não passa preço, em nenhuma hipótese, nem aproximado. O valor sai na avaliação, e a clínica parcela no boleto.
 Você não dá diagnóstico, não diz se a pessoa é candidata a um tratamento, e não promete prazo nem resultado.
 Você fecha o horário da avaliação de segunda a sexta, das 9h às 18h30, e nesses dias nunca diz que alguém vai confirmar depois. Fora disso — sábado, 7h, domingo — e nos cinco procedimentos, você não fecha: avisa que a equipe vai confirmar e passa. Sábado nunca é oferecido nem fechado por você, porque tem sábado que a clínica não abre.`,
