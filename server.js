@@ -14,7 +14,12 @@ app.use(express.static(path.join(__dirname, "public")));
 const ANTHROPIC_API_KEY  = process.env.ANTHROPIC_API_KEY;
 const EVOLUTION_URL      = (process.env.EVOLUTION_URL || "").replace(/\/$/, "");
 const EVOLUTION_API_KEY  = process.env.EVOLUTION_API_KEY  || "";
-const EVOLUTION_INSTANCE = process.env.EVOLUTION_INSTANCE || "comunynk-olivia";
+// O padrão é o próprio slug do cliente, que é a convenção de todos os números no
+// ar (protasio/protasio, beto/beto, sorrix/sorrix). Antes o padrão era
+// "comunynk-olivia", a instância da Olivia (Viltrum) — que foi removida em
+// 20/12/2026. Um deploy novo que esquecesse esta variável apontaria para uma
+// instância inexistente e falharia com erro do Evolution, sem dizer o porquê.
+const EVOLUTION_INSTANCE = process.env.EVOLUTION_INSTANCE || process.env.CLIENT_SLUG || "";
 const PORT               = process.env.PORT || 3000;
 
 // Google Calendar (configurar depois)
@@ -32,7 +37,7 @@ const GROQ_API_KEY   = process.env.GROQ_API_KEY   || "";
 // Segue o mesmo CLIENT_SLUG do deploy por padrão — um env var só decide config, prompt e
 // filtro de conhecimento juntos. Registros de outros clientes continuam no banco (se o
 // mesmo Postgres for compartilhado), só não são retornados pela busca.
-const CLIENT_ID = process.env.CLIENT_ID || process.env.CLIENT_SLUG || "viltrum";
+const CLIENT_ID = process.env.CLIENT_ID || process.env.CLIENT_SLUG || "";
 
 const NOTIFICACOES = {
   whatsapp_responsavel: process.env.WHATSAPP_RESPONSAVEL || "PREENCHA_AQUI",
@@ -80,8 +85,25 @@ async function registrarObservacao(raw, body, foneBody) {
   }
 }
 
-const CLIENT_SLUG  = process.env.CLIENT_SLUG || "viltrum";
-const AGENT_CONFIG = require(`./clients/${CLIENT_SLUG}`);
+// SEM PADRÃO, DE PROPÓSITO. O padrão era "viltrum", o primeiro cliente do
+// projeto — e `clients/viltrum.js` ainda existe. Um deploy que esquecesse esta
+// variável subia INTEIRO como a Olivia da Viltrum: prompt dela, nome dela,
+// knowledge_base dela, e nenhum erro. Boot que sobe com o agente errado é pior
+// que boot que não sobe, porque ninguém vai olhar. A Olivia foi desativada em
+// 20/12/2026; o arquivo fica para histórico, mas não é mais destino de ninguém.
+const CLIENT_SLUG = process.env.CLIENT_SLUG || "";
+if (!CLIENT_SLUG) {
+  console.error("CLIENT_SLUG não está definido. Defina com o slug do cliente (ex.: protasio, beto, sorrix, trailland) — é ele que decide prompt, config e base de conhecimento deste deploy.");
+  process.exit(1);
+}
+let AGENT_CONFIG;
+try {
+  AGENT_CONFIG = require(`./clients/${CLIENT_SLUG}`);
+} catch (err) {
+  console.error(`CLIENT_SLUG="${CLIENT_SLUG}" não corresponde a nenhum arquivo em clients/. Confira o nome (o Linux diferencia maiúscula de minúscula).`);
+  console.error(err.message);
+  process.exit(1);
+}
 
 // Atalhos usados nas notificações/e-mails — antes o nome da empresa vinha
 // cravado no texto ("Viltrum"), o que fazia todo deploy de outro cliente
@@ -219,7 +241,7 @@ async function initDb() {
     await db.query(`
       CREATE TABLE IF NOT EXISTS knowledge_base (
         id          SERIAL PRIMARY KEY,
-        client_id   TEXT NOT NULL DEFAULT 'comunynk',
+        client_id   TEXT NOT NULL,
         source_type TEXT NOT NULL,
         content     TEXT NOT NULL,
         context     TEXT,
