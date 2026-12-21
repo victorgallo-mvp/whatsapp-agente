@@ -22,6 +22,13 @@ module.exports = {
   name: "Lorrania",
   company: "TrailLand",
 
+  // Quem já tinha conversa neste número não recebe resposta da Lorrania: a
+  // mensagem entra no painel e quem responde é a equipe. Ligado em 21/12/2026,
+  // no repareamento do número, a pedido do Victor: ela atende só cliente novo.
+  // Depende do retrato (POST /admin/contatos/retrato?reset=1) rodado com o
+  // webhook desligado. Ver DEPLOY-NOVO-CLIENTE.md.
+  ignorarContatosConhecidos: true,
+
   // Como tratar preço, desconto e condição que vêm escritos no anúncio. O
   // servidor injeta isto no bloco <origem_anuncio> do contexto. Antes era
   // texto fixo no server.js, escrito para a TrailLand, e ia igual pra todos.
