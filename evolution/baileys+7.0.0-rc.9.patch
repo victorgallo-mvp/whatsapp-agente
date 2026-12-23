@@ -1,0 +1,144 @@
+diff --git a/node_modules/baileys/lib/Socket/messages-recv.js b/node_modules/baileys/lib/Socket/messages-recv.js
+index f2e2e10..6389253 100644
+--- a/node_modules/baileys/lib/Socket/messages-recv.js
++++ b/node_modules/baileys/lib/Socket/messages-recv.js
+@@ -5,7 +5,7 @@ import Long from 'long';
+ import { proto } from '../../WAProto/index.js';
+ import { DEFAULT_CACHE_TTLS, KEY_BUNDLE_TYPE, MIN_PREKEY_COUNT } from '../Defaults/index.js';
+ import { WAMessageStatus, WAMessageStubType } from '../Types/index.js';
+-import { aesDecryptCTR, aesEncryptGCM, cleanMessage, Curve, decodeMediaRetryNode, decodeMessageNode, decryptMessageNode, delay, derivePairingCodeKey, encodeBigEndian, encodeSignedDeviceIdentity, extractAddressingContext, getCallStatusFromNode, getHistoryMsg, getNextPreKeys, getStatusFromReceiptType, hkdf, MISSING_KEYS_ERROR_TEXT, NACK_REASONS, NO_MESSAGE_FOUND_ERROR_TEXT, unixTimestampSeconds, xmppPreKey, xmppSignedPreKey } from '../Utils/index.js';
++import { aesDecryptCTR, aesEncryptGCM, cleanMessage, Curve, decodeMediaRetryNode, decodeMessageNode, decryptMessageNode, delay, derivePairingCodeKey, encodeBigEndian, encodeSignedDeviceIdentity, extractAddressingContext, getCallStatusFromNode, getHistoryMsg, getNextPreKeys, getStatusFromReceiptType, hkdf, MISSING_KEYS_ERROR_TEXT, NACK_REASONS, NO_MESSAGE_FOUND_ERROR_TEXT, rememberPlaceholderOriginal, unixTimestampSeconds, xmppPreKey, xmppSignedPreKey } from '../Utils/index.js';
+ import { makeMutex } from '../Utils/make-mutex.js';
+ import { areJidsSameUser, binaryNodeToString, getAllBinaryNodeChildren, getBinaryNodeChild, getBinaryNodeChildBuffer, getBinaryNodeChildren, getBinaryNodeChildString, isJidGroup, isJidNewsletter, isJidStatusBroadcast, isLidUser, isPnUser, jidDecode, jidNormalizedUser, S_WHATSAPP_NET } from '../WABinary/index.js';
+ import { extractGroupMetadata } from './groups.js';
+@@ -911,6 +911,15 @@ export const makeMessagesRecvSocket = (config) => {
+             await sendMessageAck(node);
+         }
+     };
++    const handleStatus = async (node) => {
++        // The offline queue loop has no catch: a throw here would stall it for this socket
++        try {
++            await sendMessageAck(node);
++        }
++        catch (error) {
++            onUnexpectedError(error, 'acking status');
++        }
++    };
+     const handleNotification = async (node) => {
+         const remoteJid = node.attrs.from;
+         if (shouldIgnoreJid(remoteJid) && remoteJid !== S_WHATSAPP_NET) {
+@@ -988,8 +997,31 @@ export const makeMessagesRecvSocket = (config) => {
+                 await decrypt();
+                 // message failed to decrypt
+                 if (msg.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT && msg.category !== 'peer') {
+-                    if (msg?.messageStubParameters?.[0] === MISSING_KEYS_ERROR_TEXT ||
+-                        msg.messageStubParameters?.[0] === NO_MESSAGE_FOUND_ERROR_TEXT) {
++                    if (msg?.messageStubParameters?.[0] === MISSING_KEYS_ERROR_TEXT) {
++                        return sendMessageAck(node);
++                    }
++                    if (msg.messageStubParameters?.[0] === NO_MESSAGE_FOUND_ERROR_TEXT) {
++                        // Message arrived without encrypted content (e.g. Click-to-WhatsApp ads messages):
++                        // the server sends an <unavailable/> placeholder and expects this device to ask the
++                        // phone for the real content. Backport of the Baileys 7.2.0 behaviour, restricted
++                        // to incoming 1:1 chats.
++                        const unavailableNode = getBinaryNodeChild(node, 'unavailable');
++                        const unavailableType = unavailableNode?.attrs?.type;
++                        const remoteJid = msg.key?.remoteJid || '';
++                        const excludedType = unavailableType === 'view_once' ||
++                            unavailableType === 'bot_unavailable_fanout' ||
++                            unavailableType === 'hosted_unavailable_fanout' ||
++                            unavailableType === 'view_once_unavailable_fanout';
++                        const userChat = isLidUser(remoteJid) || isPnUser(remoteJid);
++                        const messageAge = unixTimestampSeconds() - (Number(msg.messageTimestamp) || 0);
++                        if (unavailableNode && !excludedType && userChat && !msg.key.fromMe && msg.key.id && messageAge <= 14 * 24 * 60 * 60) {
++                            rememberPlaceholderOriginal(msg);
++                            const cleanKey = { remoteJid: msg.key.remoteJid, fromMe: msg.key.fromMe, id: msg.key.id };
++                            logger.info({ msgId: msg.key.id, remoteJid, unavailableType }, 'unavailable message, requesting placeholder resend from phone');
++                            requestPlaceholderResend(cleanKey)
++                                .then(requestId => logger.info({ msgId: msg.key.id, requestId }, 'placeholder resend requested'))
++                                .catch(err => logger.warn({ err, msgId: msg.key.id }, 'failed to request placeholder resend'));
++                        }
+                         return sendMessageAck(node);
+                     }
+                     const errorMessage = msg?.messageStubParameters?.[0] || '';
+@@ -1171,7 +1203,8 @@ export const makeMessagesRecvSocket = (config) => {
+             ['message', handleMessage],
+             ['call', handleCall],
+             ['receipt', handleReceipt],
+-            ['notification', handleNotification]
++            ['notification', handleNotification],
++            ['status', handleStatus]
+         ]);
+         const nodes = [];
+         let isProcessing = false;
+@@ -1220,6 +1253,9 @@ export const makeMessagesRecvSocket = (config) => {
+     ws.on('CB:notification', async (node) => {
+         await processNode('notification', node, 'handling notification', handleNotification);
+     });
++    ws.on('CB:status', async (node) => {
++        await processNode('status', node, 'handling status', handleStatus);
++    });
+     ws.on('CB:ack,class:message', (node) => {
+         handleBadAck(node).catch(error => onUnexpectedError(error, 'handling bad ack'));
+     });
+diff --git a/node_modules/baileys/lib/Utils/process-message.js b/node_modules/baileys/lib/Utils/process-message.js
+index 7927483..8021b15 100644
+--- a/node_modules/baileys/lib/Utils/process-message.js
++++ b/node_modules/baileys/lib/Utils/process-message.js
+@@ -124,6 +124,36 @@ export function decryptEventResponse({ encPayload, encIv }, { eventCreatorJid, e
+         return Buffer.from(txt);
+     }
+ }
++// Metadata of messages that arrived as <unavailable/> placeholders (e.g. Click-to-WhatsApp ads),
++// kept until the phone answers the placeholder resend request. Keyed by message id.
++const PLACEHOLDER_ORIGINAL_TTL_MS = 10 * 60 * 1000;
++const placeholderOriginals = new Map();
++export const rememberPlaceholderOriginal = (msg) => {
++    const id = msg?.key?.id;
++    if (!id) {
++        return;
++    }
++    const now = Date.now();
++    for (const [k, v] of placeholderOriginals) {
++        if (now - v.at > PLACEHOLDER_ORIGINAL_TTL_MS) {
++            placeholderOriginals.delete(k);
++        }
++    }
++    placeholderOriginals.set(id, {
++        at: now,
++        key: { ...msg.key },
++        pushName: msg.pushName,
++        messageTimestamp: msg.messageTimestamp
++    });
++};
++const takePlaceholderOriginal = (id) => {
++    if (!id) {
++        return undefined;
++    }
++    const found = placeholderOriginals.get(id);
++    placeholderOriginals.delete(id);
++    return found;
++};
+ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderResendCache, ev, creds, signalRepository, keyStore, logger, options, getMessage }) => {
+     const meId = creds.me.id;
+     const { accountSettings } = creds;
+@@ -223,6 +253,19 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
+                         //eslint-disable-next-line max-depth
+                         if (retryResponse) {
+                             const webMessageInfo = proto.WebMessageInfo.decode(retryResponse.webMessageInfoBytes);
++                            // The phone's copy may omit what the original stanza carried (remoteJidAlt,
++                            // addressingMode, pushName). Put it back, so the message is indexed by phone number.
++                            const original = takePlaceholderOriginal(webMessageInfo.key?.id);
++                            if (original) {
++                                webMessageInfo.key = { ...webMessageInfo.key, ...original.key };
++                                if (!webMessageInfo.pushName && original.pushName) {
++                                    webMessageInfo.pushName = original.pushName;
++                                }
++                                if (!webMessageInfo.messageTimestamp && original.messageTimestamp) {
++                                    webMessageInfo.messageTimestamp = original.messageTimestamp;
++                                }
++                            }
++                            logger?.info({ msgId: webMessageInfo.key?.id, requestId: response.stanzaId, restoredKey: !!original }, 'received placeholder resend');
+                             // wait till another upsert event is available, don't want it to be part of the PDO response message
+                             // TODO: parse through proper message handling utilities (to add relevant key fields)
+                             setTimeout(() => {
